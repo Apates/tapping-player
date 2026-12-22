@@ -1,0 +1,20 @@
+{
+  "name": "tapping-player",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:dsp": "cargo build --manifest-path dsp/Cargo.toml --release --target wasm32-unknown-unknown && node scripts/copy-wasm.mjs",
+    "dev": "npm run build:dsp && vite",
+    "build": "npm run build:dsp && tsc && vite build",
+    "preview": "vite preview",
+    "test": "cargo test --manifest-path dsp/Cargo.toml --release && node --test \"tests/*.test.ts\""
+  },
+  "dependencies": {
+    "signalsmith-stretch": "^1.3.2"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}

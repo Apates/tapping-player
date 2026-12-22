@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tapping Player</title>
+  <meta name="description" content="Practise with your own recordings: loops, checkpoints, tempo and click.">
+  <meta name="theme-color" content="#15191d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Tapping">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-180.png">
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <svg hidden>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M11 6v12l-8-6zM20 6v12l-8-6z"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M4 6v12l8-6zM13 6v12l8-6z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4zM6 9h12l-1 12H7z"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 24 24"><path d="M4 11V9a3 3 0 0 1 3-3h11M15 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H6M9 21l-3-3 3-3" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-metronome" viewBox="0 0 24 24"><path d="M8.5 3h7L20 21H4zM5.5 15h13M12 15l7-10" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-speed" viewBox="0 0 24 24"><path d="M5.6 19a9 9 0 1 1 12.8 0M12 14l4-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="14" r="2"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  </svg>
+
+  <header>
+    <button id="open-library" hidden aria-label="Choose track"><span id="title"></span><svg aria-hidden="true"><use href="#i-down"/></svg></button>
+  </header>
+
+  <main id="player" hidden>
+    <canvas id="detail" aria-label="Waveform around the playhead. Drag to scrub."></canvas>
+    <canvas id="overview" aria-label="Whole track. Tap to jump."></canvas>
+    <div class="times"><output id="time">0:00.0</output><output id="total"></output></div>
+
+    <div class="columns">
+    <section class="parts" aria-labelledby="h-parts">
+      <div class="head">
+        <h2 id="h-parts">Checkpoints</h2>
+        <button id="add-mark">+ Add</button>
+      </div>
+      <p id="no-parts">Add a checkpoint at the playhead to jump back to it or loop from it.</p>
+      <ol id="parts" class="rows"></ol>
+    </section>
+
+    <section class="tempo" aria-labelledby="h-tempo">
+      <div class="head"><h2 id="h-tempo">Tempo and metre</h2><button class="add-change">+ Change</button></div>
+      <ol id="changes" class="rows"></ol>
+    </section>
+    </div>
+
+    <footer>
+      <div>
+      <button id="open-beat" class="icon" aria-label="Tempo and metre"><span id="tempo-now">–</span><small id="metre-now"></small></button>
+      <button id="click-on" class="icon" data-keep-open aria-label="Click track" aria-pressed="false"><svg aria-hidden="true"><use href="#i-metronome"/></svg></button>
+      </div>
+      <div>
+      <button id="back" data-keep-open class="icon" aria-label="Back 5 seconds"><svg aria-hidden="true"><use href="#i-back"/></svg><small>5 s</small></button>
+      <button id="play" class="play" data-keep-open aria-label="Play"><svg aria-hidden="true"><use href="#i-play"/></svg></button>
+      <button id="forward" data-keep-open class="icon" aria-label="Forward 5 seconds"><svg aria-hidden="true"><use href="#i-forward"/></svg><small>5 s</small></button>
+      </div>
+      <div>
+      <button id="open-speed" class="icon" aria-label="Speed"><svg aria-hidden="true"><use href="#i-speed"/></svg><small id="speed-now"></small></button>
+      <button id="open-volume" class="icon" aria-label="Volume"><svg aria-hidden="true"><use href="#i-volume"/></svg></button>
+      </div>
+    </footer>
+  </main>
+
+  <div id="empty" hidden>
+    <h1>Tapping Player</h1>
+    <p>Slow down, loop and play along with your own recordings. They stay on this device.</p>
+    <label class="button primary">Add audio<input type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" multiple id="file"></label>
+  </div>
+  <div id="toast" role="status"><span></span><button hidden>Undo</button></div>
+
+  <div id="library" class="pop" role="dialog" aria-label="Tracks" tabindex="-1" hidden><div>
+    <ul id="library-list" class="rows"></ul>
+    <label class="button primary">Add audio<input type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" multiple></label>
+  </div></div>
+
+  <div id="volume" class="pop" role="dialog" aria-label="Volume" tabindex="-1" hidden><div>
+    <label class="fader"><input id="music" type="range" min="0" max="100" value="80">Music</label>
+    <label class="fader"><input id="click" type="range" min="0" max="100" value="70">Click</label>
+  </div></div>
+
+  <div id="speed" class="pop" role="dialog" aria-label="Speed" tabindex="-1" hidden><div>
+    <div class="stepper"><output id="rate-out"></output><label id="target"><input id="target-bpm" type="number" min="1" max="600" step="0.1" inputmode="decimal"> BPM</label></div>
+    <div class="stepper">
+      <button id="slower" aria-label="Slower by 5 percent">−</button>
+      <input id="rate" type="range" min="30" max="150" step="1" aria-label="Speed in percent">
+      <button id="faster" aria-label="Faster by 5 percent">+</button>
+    </div>
+  </div></div>
+
+  <div id="tempo" class="pop" role="dialog" aria-label="Tempo and metre" tabindex="-1" hidden><div>
+    <h2 id="section-title"></h2>
+    <p id="follows">The tempo varies here, so the click follows the recording. Setting a BPM makes it constant.</p>
+    <div class="field"><label for="bpm">BPM</label>
+      <span><button id="half" aria-label="Halve BPM">÷2</button><input id="bpm" type="number" min="20" max="400" step="0.01" inputmode="decimal"><button id="double" aria-label="Double BPM">×2</button></span></div>
+    <div class="field"><label for="metre">Metre</label>
+      <span><select id="metre"></select><button id="tap">Tap BPM</button></span></div>
+    <div class="field"><span id="start-label"></span>
+      <span><button id="earlier" aria-label="10 milliseconds earlier">−</button><output id="start-time"></output><button id="later" aria-label="10 milliseconds later">+</button></span></div>
+    <button id="to-playhead" class="wide">Move to playhead</button>
+    <hr>
+    <label class="field">Snap to beats <input id="snap" type="checkbox" checked></label>
+    <div class="actions"><button id="detect">Detect again</button><button class="add-change single-only">+ Change here</button></div>
+  </div></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,173 @@
+import { lowerBound, type Loop } from './transport.ts';
+import type { Checkpoint } from './store.ts';
+import { describe, type Section } from './beats.ts';
+
+const PEAKS_PER_SECOND = 100;
+
+export interface Scene {
+  duration: number; position: number; peaks: Float32Array;
+  beats: number[]; accents: Set<number>; sections: Section[];
+  loop: Loop | null; checkpoints: Checkpoint[];
+}
+
+export function computePeaks(audio: AudioBuffer): Float32Array {
+  const data = audio.getChannelData(0);
+  const step = audio.sampleRate / PEAKS_PER_SECOND;
+  const peaks = new Float32Array(Math.ceil(data.length / step));
+  let max = 1e-6;
+  for (let i = 0; i < peaks.length; i++) {
+    const end = Math.min(data.length, Math.floor((i + 1) * step));
+    let p = 0;
+    for (let j = Math.floor(i * step); j < end; j++) p = Math.max(p, Math.abs(data[j]!));
+    peaks[i] = p;
+    max = Math.max(max, p);
+  }
+  return peaks.map((p) => p / max);
+}
+
+export type DragMode = 'start' | 'end' | 'scrub';
+
+/** Peaks per bar and bar pitch (CSS pixels) of the scrolling view: about 83 pixels per second. */
+const DETAIL_PEAKS = 6, DETAIL_PITCH = 5;
+const LABELS = 20;
+
+
+/**
+ * Height of bar `index`. Bars are tied to the recording, not the screen: a bar covers
+ * the same audio in every frame, which is what keeps a scrolling waveform from flickering.
+ */
+export function barPeak(peaks: Float32Array, index: number, size: number): number {
+  let p = 0;
+  for (let i = Math.max(0, index * size), end = Math.min(peaks.length, (index + 1) * size); i < end; i++) p = Math.max(p, peaks[i]!);
+  return p;
+}
+
+export class Waveform {
+  canvas: HTMLCanvasElement;
+  scrolling: boolean;
+  constructor(canvas: HTMLCanvasElement, scrolling: boolean) {
+    this.canvas = canvas;
+    this.scrolling = scrolling;
+  }
+
+  /** CSS pixels per second. */
+  scale(s: Scene) {
+    if (!this.scrolling) return this.canvas.clientWidth / s.duration;
+    const ratio = devicePixelRatio || 1;
+    return (Math.round(DETAIL_PITCH * ratio) / ratio / DETAIL_PEAKS) * PEAKS_PER_SECOND;
+  }
+
+  timeAt(s: Scene, clientX: number) {
+    const box = this.canvas.getBoundingClientRect();
+    const x = clientX - box.left;
+    return this.scrolling ? s.position + (x - box.width / 2) / this.scale(s) : x / this.scale(s);
+  }
+
+  hit(s: Scene, clientX: number): DragMode {
+    if (!s.loop) return 'scrub';
+    const t = this.timeAt(s, clientX), scale = this.scale(s);
+    const ds = Math.abs(t - s.loop.start) * scale, de = Math.abs(t - s.loop.end) * scale;
+    if (Math.min(ds, de) > (this.scrolling ? 22 : 12)) return 'scrub';
+    return ds < de ? 'start' : 'end';
+  }
+
+  /** Index of the tempo change whose label is at this point, or -1. */
+  changeAt(s: Scene, clientX: number, clientY: number): number {
+    const fromBottom = this.canvas.getBoundingClientRect().bottom - clientY;
+    if (!this.scrolling || s.sections.length < 2 || fromBottom > LABELS + 6) return -1;
+    const time = this.timeAt(s, clientX), scale = this.scale(s);
+    const index = s.sections.findLastIndex((c) => (c.start - time) * scale < 8);
+    return index > 0 && (time - s.sections[index]!.start) * scale < 130 ? index : -1;
+  }
+
+  /** Draws in whole device pixels, so the picture moves as one rigid piece. */
+  draw(s: Scene, colors: Record<string, string>) {
+    const { canvas, scrolling } = this;
+    const ratio = devicePixelRatio || 1;
+    const w = Math.round(canvas.clientWidth * ratio), full = Math.round(canvas.clientHeight * ratio);
+    if (canvas.width !== w || canvas.height !== full) {
+      canvas.width = w;
+      canvas.height = full;
+    }
+    const g = canvas.getContext('2d')!;
+    g.clearRect(0, 0, w, full);
+    if (!s.duration || !w) return;
+    const px = (css: number) => Math.round(css * ratio);
+    // Tempo changes are labelled below the waveform, checkpoints above it.
+    const h = full - (scrolling && s.sections.length > 1 ? px(LABELS) : 0);
+    const scale = this.scale(s) * ratio;
+    const origin = scrolling ? Math.round(s.position * scale) - Math.round(w / 2) : 0;
+    const x = (t: number) => Math.round(t * scale) - origin;
+    const head = x(s.position);
+    const top = scrolling ? px(LABELS) : 0;
+    const line = px(2);
+
+    if (s.loop) {
+      g.globalAlpha = 0.24;
+      g.fillStyle = colors.loop!;
+      g.fillRect(x(s.loop.start), top, x(s.loop.end) - x(s.loop.start), h - top);
+      g.globalAlpha = 1;
+    }
+
+    if (scrolling) {
+      for (let i = lowerBound(s.beats, origin / scale); i < s.beats.length && x(s.beats[i]!) < w; i++) {
+        const strong = s.accents.has(i);
+        g.fillStyle = strong ? colors.text! : colors.muted!;
+        g.globalAlpha = strong ? 0.5 : 0.22;
+        g.fillRect(x(s.beats[i]!), top, px(1), h - top);
+      }
+      g.globalAlpha = 1;
+    }
+
+    const size = scrolling ? DETAIL_PEAKS : Math.max(1, Math.round((3 * ratio * PEAKS_PER_SECOND) / scale));
+    const pitch = (size / PEAKS_PER_SECOND) * scale;
+    const width = Math.max(1, Math.round(pitch * 0.6));
+    const middle = top + Math.round((h - top) / 2), half = (h - top) / 2 - px(4);
+    const last = Math.min(Math.ceil(s.peaks.length / size), Math.ceil((origin + w) / pitch));
+    for (let i = Math.max(0, Math.floor(origin / pitch)); i < last; i++) {
+      const bx = Math.round(i * pitch) - origin;
+      const height = Math.max(px(1), Math.round(barPeak(s.peaks, i, size) * half));
+      g.fillStyle = bx < head ? colors.accent! : colors.wave!;
+      g.fillRect(bx, middle - height, width, height * 2);
+    }
+
+    if (s.loop) {
+      g.fillStyle = colors.loop!;
+      for (const [t, end] of [[s.loop.start, false], [s.loop.end, true]] as const) {
+        g.fillRect(x(t) - line / 2, top, line, h - top);
+        if (scrolling) {
+          const grip = px(14);
+          g.fillRect(end ? x(t) - grip : x(t), h - px(30), grip, px(30));
+        }
+      }
+    }
+    g.font = `600 ${px(13)}px system-ui, sans-serif`;
+    s.checkpoints.forEach((c, i) => {
+      const cx = x(c.time);
+      const room = (s.checkpoints[i + 1] ? x(s.checkpoints[i + 1]!.time) : Infinity) - cx - px(12);
+      if (cx > w || cx + Math.min(room, px(300)) < 0) return;
+      g.fillStyle = colors.mark!;
+      g.fillRect(cx - line / 2, 0, line, h);
+      if (!scrolling || room < px(12)) return;
+      let name = c.name;
+      while (name.length > 1 && g.measureText(name).width > Math.min(room, px(280))) name = name.slice(0, -1);
+      g.fillText(name, cx + px(6), px(14));
+    });
+    g.fillStyle = colors.change!;
+    s.sections.forEach((section, i) => {
+      const cx = x(section.start);
+      if (!i || cx > w || cx < -px(200)) return;
+      g.fillRect(cx - line / 2, top, line, full - top);
+      if (!scrolling) return;
+      const next = s.sections[i + 1];
+      g.save();
+      g.beginPath();
+      g.rect(cx, h, next ? x(next.start) - cx - px(6) : w, full - h);
+      g.clip();
+      g.fillText(describe(section), cx + px(6), full - px(5));
+      g.restore();
+    });
+    g.fillStyle = colors.text!;
+    g.fillRect(head - line / 2, 0, line, h);
+  }
+}
