@@ -167,4 +167,30 @@ body:has(.pop.above:not([hidden])) #toast { top: calc(8px + env(safe-area-inset-
   .single-tempo #player > .columns { grid-template-columns: minmax(0, 640px); justify-content: center; }
   footer { max-width: 500px; width: 100%; margin-inline: auto; }
 }
+/* A phone on its side: too low to stack everything, so the lists move beside the waveform. */
+@media (orientation: landscape) and (max-height: 500px) {
+  body { max-width: none; }
+  #open-library { min-height: 40px; max-width: calc(100% - 140px); }
+  .times { position: absolute; top: calc(8px + env(safe-area-inset-top)); right: calc(16px + env(safe-area-inset-right)); height: 40px; margin: 0; align-items: center; gap: 8px; }
+  #time { font-size: 1.15rem; }
+  #total { font-size: .85rem; }
+  #player {
+    display: grid; grid-template: "wave ask" auto "wave lists" minmax(0, 1fr) "overview lists" auto "bar bar" auto / minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 20px; min-height: 0; height: calc(100dvh - 48px - env(safe-area-inset-top));
+  }
+  #detail { grid-area: wave; height: 100%; min-height: 0; }
+  #overview { grid-area: overview; height: 32px; margin-top: 6px; }
+  #ask { grid-area: ask; margin: 0 0 6px; padding: 8px 12px 0; }
+  #answers { margin-top: 6px; }
+  #answers button, .ask-more button { min-height: 40px; }
+  /* Both lists scroll together. */
+  #player > .columns, .single-tempo #player > .columns { grid-area: lists; display: block; margin: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .parts { display: block; }
+  #parts, #changes { max-height: none; overflow: visible; }
+  .head { min-height: 44px; }
+  .tempo { margin-top: 8px; }
+  footer { grid-area: bar; width: 100%; max-width: 500px; margin: 0 auto; padding: 4px 0 calc(4px + env(safe-area-inset-bottom)); }
+  footer .play { width: 52px; height: 52px; }
+  footer .icon { min-height: 48px; }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

@@ -487,10 +487,14 @@ function followMark(position: number) {
   const index = markAt(position);
   if (index === currentMark) return;
   currentMark = index;
-  const box = $('parts');
-  [...box.children].forEach((el, i) => el.toggleAttribute('aria-current', i === index));
-  const row = box.children[index] as HTMLElement | undefined;
-  if (row) box.scrollTo({ top: row.offsetTop - row.offsetHeight / 2, behavior: 'smooth' });
+  const list = $('parts');
+  [...list.children].forEach((el, i) => el.toggleAttribute('aria-current', i === index));
+  const row = list.children[index];
+  if (!row) return;
+  // In landscape, the lists scroll together instead of each on its own.
+  const box = list.scrollHeight > list.clientHeight + 1 ? list : list.closest('.columns')!;
+  const { top, height } = row.getBoundingClientRect();
+  box.scrollBy({ top: top - box.getBoundingClientRect().top - height / 2, behavior: 'smooth' });
 }
 
 // --- Tempo and transport -----------------------------------------------------
