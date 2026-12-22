@@ -1,12 +1,14 @@
 import { Engine } from './engine.ts';
 import {
   addChange, describe, layOut, METRES, metre, moveStart, nearestIndex, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre,
+  shiftBeats,
   type TempoMap,
 } from './beats.ts';
 import { closePopover, openPopover, trigger } from './popover.ts';
 import { computePeaks, Waveform, type DragMode, type Scene } from './waveform.ts';
 import { addTrack, deleteTrack, listTracks, loadAudio, saveTrack, type Track } from './store.ts';
-import type { AnalysisResult } from './analysis.worker.ts';
+import { nextQuestion, type Question, type Topic } from './questions.ts';
+import type { AnalysisResult, Hints } from './analysis.worker.ts';
 
 const $ = <T extends HTMLElement = HTMLButtonElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => $<HTMLInputElement>(id);
@@ -150,6 +152,7 @@ async function importFiles(files: File[]) {
 async function open(next: Track, decoded?: AudioBuffer) {
   flush();
   const id = ++loadId;
+  ask(null);
   engine.pause();
   updatePlay();
   status(`Loading ${next.name}…`);
@@ -188,8 +191,15 @@ function mixDown(audio: AudioBuffer) {
 
 // --- Beats ---------------------------------------------------------------
 
-async function detect() {
+/** What the user told the detection about the current track so far. */
+let hints: Hints = {};
+const asked = new Set<Topic>();
+
+/** Detects from scratch, or again with the answers given so far. */
+async function detect(answered = false) {
   if (!mono || !track) return;
+  if (!answered) { hints = {}; asked.clear(); }
+  ask(null);
   const target = track;
   status('Detecting tempo…');
   $('detect').disabled = true;
@@ -198,7 +208,7 @@ async function detect() {
     const result = await new Promise<AnalysisResult>((ok, fail) => {
       worker.onmessage = (e) => ok(e.data);
       worker.onerror = (e) => fail(new Error(e.message));
-      worker.postMessage(mono);
+      worker.postMessage({ ...mono, hints });
     });
     const { sections } = result;
     target.tempo = {
@@ -210,19 +220,50 @@ async function detect() {
     };
     if (target !== track) { await saveTrack(target); return; }
     selected = 0;
-    const changes = sections.length - 1;
-    status(changes < 0 ? 'No clear beat found. Set the tempo by hand or tap along.'
-      : changes > 0 ? `Found ${changes} tempo or metre ${changes === 1 ? 'change' : 'changes'}.`
-      : !sections[0]!.clear ? `The metre is a guess (${sections[0]!.beatsPerBar}/4). You can change it.`
-      : sections[0]!.steady ? '' : 'The tempo varies, so the click follows the recording.');
+    status(sections.length ? '' : 'No clear beat found. Set the tempo by hand or tap along.');
     applyTempo();
     save();
+    ask(nextQuestion(result, asked), result);
   } catch (e) {
     if (target === track) status(`Tempo detection failed: ${(e as Error).message}`, true);
   } finally {
     worker.terminate();
     $('detect').disabled = false;
   }
+}
+
+/** Shows a question about something the detection is unsure of, or none. */
+function ask(question: Question | null, result?: AnalysisResult) {
+  $('ask').hidden = !question;
+  if (!question || !result) return;
+  const button = (label: string, run: () => void) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.onclick = run;
+    return b;
+  };
+  const next = () => { asked.add(question.topic); ask(nextQuestion(result, asked), result); };
+  $('ask-text').textContent = question.text;
+  $('ask-skip').hidden = question.topic === 'one';
+  $('ask-skip').onclick = next;
+  $('answers').replaceChildren(...(question.topic === 'one'
+    ? [
+      button('− 1 beat', () => shiftBar(0, -1)),
+      button('+ 1 beat', () => shiftBar(0, 1)),
+      button('Yes, it fits', next),
+    ]
+    : question.answers.map(({ label, hints: more }) => button(label, () => {
+      if (!Object.keys(more).length) { next(); return; }
+      asked.add(question.topic);
+      hints = { ...hints, ...more };
+      void detect(true);
+    }))));
+}
+
+function shiftBar(index: number, count: number) {
+  const before = track?.tempo;
+  editTempo((m) => shiftBeats(m, index, count), true);
+  if (track?.tempo === before) status('There is no room to shift it further.');
 }
 
 /** Section shown in the editor. */
@@ -236,8 +277,10 @@ function applyTempo() {
   renderRate();
 }
 
-function editTempo(change: (map: TempoMap) => TempoMap) {
+function editTempo(change: (map: TempoMap) => TempoMap, keepQuestion = false) {
   if (!track?.tempo) return;
+  // Settings made by hand answer the question, and another detection would undo them.
+  if (!keepQuestion) ask(null);
   track.tempo = change(track.tempo);
   applyTempo();
   save();
@@ -282,7 +325,7 @@ function renderTempo() {
   $('section-title').textContent = map.sections.length === 1 ? 'Tempo and metre' : `From ${format(selected ? s.start : 0)}`;
   input('bpm').value = String(+s.bpm.toFixed(2));
   $<HTMLSelectElement>('metre').value = metre(s);
-  $('start-label').textContent = selected ? 'Starts at' : 'First bar at';
+  $('start-label').textContent = selected ? 'Starts at' : 'First bar';
   $('start-time').textContent = `${s.start.toFixed(2)} s`;
   $('follows').hidden = !s.tracked;
 }
@@ -536,6 +579,11 @@ on('detect', () => {
 });
 on('to-playhead', () => editTempo((m) => moveStart(m, selected, snap(engine.position))));
 on('earlier', () => editTempo((m) => nudge(m, selected, -0.01)));
+for (const b of document.querySelectorAll<HTMLElement>('[data-shift]')) b.onclick = () => shiftBar(selected, Number(b.dataset.shift));
+on('listen', async () => {
+  setClick(true);
+  if (!engine.playing) await togglePlay();
+});
 on('later', () => editTempo((m) => nudge(m, selected, 0.01)));
 for (const b of document.querySelectorAll('.add-change')) b.addEventListener('click', addChangeHere);
 on('add-mark', addMark);

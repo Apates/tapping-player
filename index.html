@@ -38,6 +38,12 @@
     <canvas id="overview" aria-label="Whole track. Tap to jump."></canvas>
     <div class="times"><output id="time">0:00.0</output><output id="total"></output></div>
 
+    <section id="ask" aria-live="polite" hidden>
+      <p id="ask-text"></p>
+      <div id="answers"></div>
+      <div class="ask-more"><button id="listen">Listen with click</button><button id="ask-skip">Not sure</button></div>
+    </section>
+
     <div class="columns">
     <section class="parts" aria-labelledby="h-parts">
       <div class="head">
@@ -106,6 +112,8 @@
       <span><select id="metre"></select><button id="tap">Tap BPM</button></span></div>
     <div class="field"><span id="start-label"></span>
       <span><button id="earlier" aria-label="10 milliseconds earlier">−</button><output id="start-time"></output><button id="later" aria-label="10 milliseconds later">+</button></span></div>
+    <div class="field"><span>Shift bar</span>
+      <span><button data-shift="-1" aria-label="One beat earlier">− 1 beat</button><button data-shift="1" aria-label="One beat later">+ 1 beat</button></span></div>
     <button id="to-playhead" class="wide">Move to playhead</button>
     <hr>
     <label class="field">Snap to beats <input id="snap" type="checkbox" checked></label>

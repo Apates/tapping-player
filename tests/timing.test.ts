@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clicksBetween, positionAt, type Segment } from '../src/transport.ts';
-import { addChange, layOut, moveStart, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre, type TempoMap } from '../src/beats.ts';
+import { addChange, layOut, moveStart, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre, shiftBeats, type TempoMap } from '../src/beats.ts';
 
 const beats = Array.from({ length: 100 }, (_, i) => i * 0.5);
 const near = (a: number, b: number, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
@@ -81,4 +81,28 @@ test('sections that follow the recording use its beats', () => {
   assert.deepEqual(layOut(m, 6).times, [0, 1, 2.1, 3, 4.1, 5, 5.5]);
   assert.deepEqual(accented(m, 6), [1, 3, 5]);
   assert.deepEqual(scaleTempo(m, 0, 0.5).tracked, [1, 3]);
+});
+
+test('shifting the bar moves accents by whole beats and keeps the beats', () => {
+  const single: TempoMap = { ...map, sections: [section(1.1, 120, 4)] };
+  const { times } = layOut(single, 6);
+  const later = shiftBeats(single, 0, 1);
+  assert.deepEqual(layOut(later, 6).times.map((t) => t.toFixed(6)), times.map((t) => t.toFixed(6)));
+  assert.deepEqual(accented(later, 6), [1.6, 3.6, 5.6]);
+  // Before the start of the recording, the bar wraps around.
+  const early = shiftBeats(shiftBeats(shiftBeats(single, 0, -1), 0, -1), 0, -1);
+  assert.deepEqual(accented(early, 6), [1.6, 3.6, 5.6]);
+  // A change moves by its own beats, but never off the beat to squeeze past a neighbour.
+  near(shiftBeats(map, 1, -1).sections[1]!.start, 4.1);
+  const tight: TempoMap = { ...map, sections: [section(1.1, 120, 4), section(1.9, 60, 3)] };
+  assert.equal(shiftBeats(tight, 1, -1), tight);
+});
+
+test('shifting the bar follows tracked beats', () => {
+  const tracked = [0.4, 1, 1.7, 2.3, 3, 3.6];
+  const live: TempoMap = { sections: [{ ...section(1, 95, 3), tracked: true }], tracked, edited: false };
+  near(shiftBeats(live, 0, 1).sections[0]!.start, 1.7);
+  near(shiftBeats(live, 0, -1).sections[0]!.start, 0.4);
+  near(shiftBeats(shiftBeats(live, 0, -1), 0, -1).sections[0]!.start, 1.7);
+  assert.deepEqual(shiftBeats(live, 0, 1).tracked, tracked);
 });

@@ -15,7 +15,7 @@ Shortcuts: Space play/pause, ←/→ 5 s, L loop current part, M checkpoint, C c
 - `src/transport.ts` maps the audio clock to track position; clicks and display both use it
 - `src/popover.ts` windows that open from buttons
 - `src/engine.ts` playback and click scheduling
-- `src/beats.ts` tempo map (sections with their own tempo and metre) and its editing; `src/store.ts` IndexedDB; `src/waveform.ts` drawing
+- `src/beats.ts` tempo map (sections with their own tempo and metre) and its editing; `src/questions.ts` what to ask when detection is unsure; `src/store.ts` IndexedDB; `src/waveform.ts` drawing
 
 ## Credits
 Time stretching by [Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) (MIT).

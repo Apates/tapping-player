@@ -110,6 +110,20 @@ export function nudge(map: TempoMap, index: number, seconds: number): TempoMap {
   return { ...moveStart(map, index, wrapped), tracked };
 }
 
+/** Moves where a section's bars start by whole beats, leaving the beats themselves alone. */
+export function shiftBeats(map: TempoMap, index: number, count: number): TempoMap {
+  const s = map.sections[index]!;
+  const at = s.tracked ? nearestIndex(map.tracked, s.start) : 0;
+  const target = (n: number) => (s.tracked ? map.tracked[at + n] : s.start + (n * 60) / s.bpm);
+  let start = target(count);
+  // The first section repeats every bar, so before the beginning the same place in the next bar will do.
+  if (index === 0 && (start === undefined || start < 0)) start = target(count + s.beatsPerBar);
+  if (start === undefined) return map;
+  const moved = moveStart(map, index, start);
+  // Squeezed against a neighbour, it would no longer sit on a beat.
+  return Math.abs(moved.sections[index]!.start - start) < 1e-6 ? moved : map;
+}
+
 /** Starts a new section, or returns the one already starting there. */
 export function addChange(map: TempoMap, time: number): { map: TempoMap; index: number } {
   const near = map.sections.findIndex((s) => Math.abs(s.start - time) < 0.25);
