@@ -17,10 +17,5 @@ Shortcuts: Space play/pause, ←/→ 5 s, L loop current part, M checkpoint, C c
 - `src/engine.ts` playback and click scheduling
 - `src/beats.ts` tempo map (sections with their own tempo and metre) and its editing; `src/store.ts` IndexedDB; `src/waveform.ts` drawing
 
-## Deployment
-Every push to `main` runs the tests and publishes to <https://apates.github.io/tapping-player/>.
-
-On an iPhone, open that page in Safari, then Share > Add to Home Screen. AudioWorklet needs HTTPS, so a plain `http://<LAN address>` will not work.
-
 ## Credits
 Time stretching by [Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) (MIT).
