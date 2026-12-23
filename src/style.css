@@ -105,6 +105,13 @@ body:has(.pop.above:not([hidden])) #toast { top: calc(8px + env(safe-area-inset-
 #empty { display: grid; gap: 16px; justify-items: center; text-align: center; max-width: 340px; margin: 24vh auto 0; }
 #empty p { color: var(--muted); }
 
+/* Shown while files are dragged over the page. */
+#drop {
+  position: fixed; z-index: 4; inset: 10px; display: none; place-items: center; pointer-events: none;
+  border: 2px dashed var(--accent); border-radius: 18px; background: rgb(21 25 29 / .85); color: var(--accent); font-size: 1.3rem; font-weight: 600;
+}
+.dropping #drop { display: grid; }
+
 /* Windows that open from a button; the pointer shows which one. */
 .pop { position: fixed; z-index: 2; border-radius: 14px; background: #29323a; box-shadow: 0 8px 32px rgb(0 0 0 / .55); outline: none; }
 .pop::after { content: ''; position: absolute; left: var(--pointer); top: -6px; width: 14px; height: 14px; margin-left: -7px; background: inherit; transform: rotate(45deg); }
@@ -124,10 +131,11 @@ body:has(.pop.above:not([hidden])) #toast { top: calc(8px + env(safe-area-inset-
 #speed { width: 308px; }
 .stepper { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .stepper + .stepper { margin-top: 8px; }
-.stepper button { flex: none; width: 48px; padding: 0; font-size: 1.4rem; }
+.stepper button { flex: none; width: 48px; padding: 0; }
 .stepper input[type=range] { flex: 1; min-width: 0; }
-#rate-out { font-size: 1.7rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-#target { display: flex; align-items: center; gap: 8px; }
+/* A fixed width keeps the reset button in place as the number changes. */
+#rate-out { min-width: 88px; font-size: 1.7rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+#target { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 #target input { width: 76px; }
 
 #tempo { width: 308px; }

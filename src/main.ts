@@ -127,6 +127,7 @@ function iconButton(icon: string, label: string, run: () => void) {
 
 async function importFiles(files: File[]) {
   let first: Track | null = null;
+  const problems: string[] = [];
   for (const file of files) {
     const t: Track = {
       id: Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join(''),
@@ -141,11 +142,14 @@ async function importFiles(files: File[]) {
       await addTrack(t, data);
       if (!first) { first = t; await open(t, audio); }
     } catch (e) {
-      status(e instanceof DOMException && e.name === 'QuotaExceededError'
+      problems.push(e instanceof DOMException && e.name === 'QuotaExceededError'
         ? `Not enough storage for ${file.name}.`
-        : `${file.name} could not be opened. This browser may not support its format.`, true);
+        : `${file.name} could not be opened. This browser may not support its format.`);
     }
   }
+  // Reported at the end, as adding the next file would hide it.
+  if (problems.length) status(problems.length > 1 ? `${problems.length} files could not be added. ${problems[0]}` : problems[0]!, true);
+  else if (files.length > 1) status(`${files.length} tracks added.`);
   await refreshLibrary();
   void navigator.storage?.persist?.();
 }
@@ -599,6 +603,7 @@ on('back', () => engine.seek(engine.position - 5));
 on('forward', () => engine.seek(engine.position + 5));
 on('slower', () => setPercent(track!.rate * 100 - 5));
 on('faster', () => setPercent(track!.rate * 100 + 5));
+on('reset-rate', () => setPercent(100));
 trigger($('open-speed'), 'speed');
 on('click-on', () => setClick(!clickOn));
 on('half', () => editTempo((m) => scaleTempo(m, selected, 0.5)));
@@ -646,6 +651,25 @@ for (const picker of document.querySelectorAll<HTMLInputElement>('input[type=fil
     await importFiles(files);
   };
 }
+
+// Files can be dropped anywhere. Without this, the browser would leave the app to play them.
+const dropping = (on: boolean) => document.body.classList.toggle('dropping', on);
+const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+addEventListener('dragover', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer!.dropEffect = 'copy';
+  dropping(true);
+});
+// Moving between elements also counts as leaving; only leaving the window has no target.
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) dropping(false); });
+addEventListener('drop', (e) => {
+  dropping(false);
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  closePopover();
+  void importFiles([...e.dataTransfer!.files]);
+});
 
 const scene = (): Scene => ({
   duration: engine.duration, position: engine.position, peaks, beats, accents, sections: track?.tempo?.sections ?? [],

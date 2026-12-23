@@ -27,6 +27,8 @@
     <symbol id="i-speed" viewBox="0 0 24 24"><path d="M5.6 19a9 9 0 1 1 12.8 0M12 14l4-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="14" r="2"/></symbol>
     <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 2.05-4.95L4.5 9.6M4.5 4.5v5.1h5.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-snap" viewBox="0 0 24 24"><path d="M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
     <symbol id="i-free" viewBox="0 0 24 24"><path d="M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M3 21L21 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
@@ -90,6 +92,7 @@
     <p>Slow down, loop and play along with your own recordings. They stay on this device.</p>
     <label class="button primary">Add audio<input type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" multiple id="file"></label>
   </div>
+  <div id="drop" aria-hidden="true">Drop audio to add it</div>
   <div id="toast" role="status"><span></span><button hidden>Undo</button></div>
 
   <div id="library" class="pop" role="dialog" aria-label="Tracks" tabindex="-1" hidden><div>
@@ -103,11 +106,11 @@
   </div></div>
 
   <div id="speed" class="pop" role="dialog" aria-label="Speed" tabindex="-1" hidden><div>
-    <div class="stepper"><output id="rate-out"></output><label id="target"><input id="target-bpm" type="number" min="1" max="600" step="0.1" inputmode="decimal"> BPM</label></div>
+    <div class="stepper"><output id="rate-out"></output><button id="reset-rate" aria-label="Reset speed to 100 percent" title="Reset to 100%"><svg aria-hidden="true"><use href="#i-reset"/></svg></button><label id="target"><input id="target-bpm" type="number" min="1" max="600" step="0.1" inputmode="decimal"> BPM</label></div>
     <div class="stepper">
-      <button id="slower" aria-label="Slower by 5 percent">−</button>
+      <button id="slower" aria-label="Slower by 5 percent"><svg aria-hidden="true"><use href="#i-minus"/></svg></button>
       <input id="rate" type="range" min="30" max="150" step="1" aria-label="Speed in percent">
-      <button id="faster" aria-label="Faster by 5 percent">+</button>
+      <button id="faster" aria-label="Faster by 5 percent"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
     </div>
   </div></div>
 
