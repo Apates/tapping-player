@@ -104,6 +104,9 @@ export function scaleTempo(map: TempoMap, index: number, factor: 2 | 0.5): Tempo
   return { ...replace(map, index, { bpm, start, pickup: Math.floor(pickup * factor) % s.beatsPerBar }), tracked };
 }
 
+/** Time of a section's first full bar. */
+export const firstBar = (map: TempoMap, index: number) => (index && beatFrom(map, index, map.sections[index]!.pickup ?? 0)) || map.sections[index]!.start;
+
 /** Time of the beat `count` beats after a section's start, if there is one. */
 function beatFrom(map: TempoMap, index: number, count: number): number | undefined {
   const s = map.sections[index]!;
@@ -116,9 +119,6 @@ export function moveStart(map: TempoMap, index: number, start: number): TempoMap
   const high = (map.sections[index + 1]?.start ?? Infinity) - 0.25;
   return replace(map, index, { start: Math.min(high, Math.max(low, start)) });
 }
-
-/** Starts a section at a time chosen by hand, which becomes the first beat of a bar. */
-export const startBar = (map: TempoMap, index: number, time: number) => replace(moveStart(map, index, time), index, { pickup: 0 });
 
 /** Shifts a section's beats slightly, to line the click up with the music. */
 export function nudge(map: TempoMap, index: number, seconds: number): TempoMap {

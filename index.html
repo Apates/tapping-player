@@ -117,13 +117,15 @@
     <p id="follows">The tempo varies here, so the click follows the recording. Setting a BPM makes it constant.</p>
     <div class="field"><label for="bpm">BPM</label>
       <span><button id="half" aria-label="Halve BPM">÷2</button><input id="bpm" type="number" min="20" max="400" step="0.01" inputmode="decimal"><button id="double" aria-label="Double BPM">×2</button></span></div>
-    <div class="field"><label for="metre">Metre</label>
-      <span><select id="metre"></select><button id="tap">Tap BPM</button></span></div>
-    <div class="field"><span id="start-label"></span>
-      <span><button id="earlier" aria-label="10 milliseconds earlier">−</button><output id="start-time"></output><button id="later" aria-label="10 milliseconds later">+</button></span></div>
-    <div class="field"><span>Shift bar</span>
-      <span><button data-shift="-1" aria-label="One beat earlier">− 1 beat</button><button data-shift="1" aria-label="One beat later">+ 1 beat</button></span></div>
-    <button id="to-playhead" class="wide">Move to playhead</button>
+    <button id="tap" class="wide"></button>
+    <div class="field"><label for="metre">Metre</label><select id="metre"></select></div>
+    <div class="field"><span>Offset</span><output id="start-time"></output></div>
+    <div class="offset">
+      <button data-shift="-1" aria-label="Bar one beat earlier">− beat</button>
+      <button id="earlier" aria-label="10 milliseconds earlier">− 10 ms</button>
+      <button id="later" aria-label="10 milliseconds later">+ 10 ms</button>
+      <button data-shift="1" aria-label="Bar one beat later">+ beat</button>
+    </div>
     <hr>
     <button id="detect" class="wide">Detect again</button>
   </div></div>

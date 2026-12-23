@@ -1,9 +1,10 @@
 import { Engine } from './engine.ts';
 import {
-  addChange, describe, layOut, METRES, metre, moveStart, nearestIndex, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre,
-  shiftBeats, startBar,
+  addChange, describe, firstBar, layOut, METRES, metre, moveStart, nearestIndex, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre,
+  shiftBeats,
   type TempoMap,
 } from './beats.ts';
+import { ENOUGH_TAPS, PAUSE, readable, Taps } from './tap.ts';
 import { closePopover, openPopover, trigger } from './popover.ts';
 import { computePeaks, Waveform, type DragMode, type Scene } from './waveform.ts';
 import { addTrack, deleteTrack, listTracks, loadAudio, saveTrack, type Track } from './store.ts';
@@ -325,8 +326,7 @@ function renderTempo() {
   $('section-title').textContent = map.sections.length === 1 ? 'Tempo and metre' : `From ${format(selected ? s.start : 0)}`;
   input('bpm').value = String(+s.bpm.toFixed(2));
   $<HTMLSelectElement>('metre').value = metre(s);
-  $('start-label').textContent = selected ? 'Starts at' : 'First bar';
-  $('start-time').textContent = `${s.start.toFixed(2)} s`;
+  $('start-time').textContent = `${firstBar(map, selected).toFixed(2)} s`;
   $('follows').hidden = !s.tracked;
 }
 
@@ -361,26 +361,42 @@ const snap = (t: number) => {
   return i < 0 ? t : beats[i]!;
 };
 
-let taps: { clock: number; position: number }[] = [];
+const taps = new Taps();
+/** What the taps so far refer to; they are of no use for another section or speed. */
+let tapped: { map: TempoMap | null; section: number; rate: number; position: number } | null = null;
+let tapTimer = 0;
+
+/** Whether playback moved elsewhere since the first tap. */
+const jumped = (clock: number, rate: number) => engine.playing && Math.abs(tapped!.position + clock * rate - engine.position) > 0.3;
+
 function tap(event: Event) {
+  if (!track?.tempo) return;
   const clock = event.timeStamp / 1000;
-  if (taps.length && clock - taps.at(-1)!.clock > 2) taps = [];
-  taps.push({ clock, position: engine.position });
-  if (taps.length > 16) taps.shift();
-  if (taps.length < 4) { status(`Keep tapping… ${taps.length}/4`); return; }
-  status('');
-  const seconds = (clock - taps[0]!.clock) / (taps.length - 1);
+  // Tapping describes what is being heard, whichever section was selected.
+  if (engine.playing) selected = sectionAt(track.tempo, engine.position);
   // Tapping along to slowed-down music measures the slowed tempo.
   const rate = engine.playing ? engine.rate : 1;
-  const bpm = Math.round((60 / seconds / rate) * 10) / 10;
-  // Tapping describes what is being heard, whichever section was selected.
-  if (engine.playing && track?.tempo) selected = sectionAt(track.tempo, engine.position);
-  const anchor = engine.playing && selected === 0 ? taps.at(-1)!.position : undefined;
-  editTempo((m) => {
-    const next = setBpm(m, selected, bpm);
-    return anchor === undefined ? next : moveStart(next, 0, anchor);
-  });
+  if (tapped && (tapped.map !== track.tempo || tapped.section !== selected || tapped.rate !== rate || jumped(clock, rate))) taps.clear();
+  const result = taps.add(clock);
+  // Position belonging to clock time zero.
+  if (!tapped || taps.count === 1) tapped = { map: null, section: selected, rate, position: engine.position - clock * rate };
+  clearTimeout(tapTimer);
+  tapTimer = window.setTimeout(renderTap, PAUSE * 1000);
+  if (result) {
+    const bpm = readable(60 / result.period / rate, result.error / rate);
+    const { position } = tapped;
+    // The first tap is taken for the start of a bar.
+    const anchor = engine.playing && selected === 0 ? position + result.first * rate : undefined;
+    editTempo((m) => {
+      const next = setBpm(m, selected, bpm);
+      return anchor === undefined ? next : moveStart(next, 0, anchor);
+    });
+    renderTap(`${bpm} BPM · ${result.taps} taps`);
+  } else renderTap(`Keep tapping… ${taps.count}/${ENOUGH_TAPS}`);
+  tapped.map = track.tempo;
 }
+
+const renderTap = (text?: unknown) => { $('tap').textContent = typeof text === 'string' ? text : 'Tap along to set BPM'; };
 
 // --- Loop and checkpoints --------------------------------------------------
 
@@ -587,12 +603,12 @@ trigger($('open-speed'), 'speed');
 on('click-on', () => setClick(!clickOn));
 on('half', () => editTempo((m) => scaleTempo(m, selected, 0.5)));
 on('double', () => editTempo((m) => scaleTempo(m, selected, 2)));
+renderTap();
 $('tap').addEventListener('pointerdown', tap);
 $('tap').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.repeat) tap(e); });
 on('detect', () => {
   if (!track?.tempo?.edited || confirm('Detect again? This replaces the tempo and metre of this track, including your changes.')) void detect();
 });
-on('to-playhead', () => editTempo((m) => startBar(m, selected, snap(engine.position))));
 on('earlier', () => editTempo((m) => nudge(m, selected, -0.01)));
 for (const b of document.querySelectorAll<HTMLElement>('[data-shift]')) b.onclick = () => shiftBar(selected, Number(b.dataset.shift));
 on('listen', async () => {
