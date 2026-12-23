@@ -396,7 +396,7 @@ function tap(event: Event) {
   tapped.map = track.tempo;
 }
 
-const renderTap = (text?: unknown) => { $('tap').textContent = typeof text === 'string' ? text : 'Tap along to set BPM'; };
+const renderTap = (text?: unknown) => { $('tap').textContent = typeof text === 'string' ? text : 'Tap'; };
 
 // --- Loop and checkpoints --------------------------------------------------
 
