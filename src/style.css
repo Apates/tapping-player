@@ -53,7 +53,7 @@ canvas { display: block; width: 100%; touch-action: none; cursor: pointer; }
 #player > .columns { flex: 1 0 0; display: flex; flex-direction: column; gap: 10px; margin-top: 6px; }
 .parts { flex: 1 0 144px; display: flex; flex-direction: column; min-height: 0; }
 .head .icon { flex: none; width: 44px; min-height: 44px; padding: 0; }
-.head .snap[aria-pressed=true] { background: none; color: var(--loop); }
+.head .snap, .head .snap[aria-pressed=true] { background: none; color: var(--text); }
 #add-mark { background: var(--panel); color: var(--mark); }
 .head .add-change { background: var(--panel); color: var(--change); }
 #no-parts { color: var(--muted); }

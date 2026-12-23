@@ -64,6 +64,8 @@ struct Signal {
     rate: f32,
     env: Vec<f32>,
     bass: Vec<f32>,
+    /// Onset strength above the bass.
+    upper: Vec<f32>,
     /// How much the sound changes at each frame, relative to the average.
     novelty: Vec<f32>,
     frame_rate: f32,
@@ -81,11 +83,11 @@ pub fn analyze_with(samples: &[f32], sample_rate: f32, hints: Hints) -> Analysis
         .collect();
     let rate = sample_rate / factor as f32;
     let frame_rate = rate / HOP as f32;
-    let (env, bass, novelty) = onset_envelopes(&mono, frame_rate);
+    let (env, bass, upper, novelty) = onset_envelopes(&mono, frame_rate);
     if env.len() < (frame_rate * 4.0) as usize || env.iter().all(|&v| v == 0.0) {
         return Analysis::default();
     }
-    let signal = Signal { mono, rate, env, bass, novelty, frame_rate };
+    let signal = Signal { mono, rate, env, bass, upper, novelty, frame_rate };
 
     let (frames, cuts) = track_beats(&signal.env, &tempo_curve(&signal.env, frame_rate), frame_rate);
     if frames.len() < 4 {
@@ -109,6 +111,13 @@ pub fn analyze_with(samples: &[f32], sample_rate: f32, hints: Hints) -> Analysis
         parts.push((0, raw.len()));
     }
     if parts.len() > 1 {
+        // Settled before placing cuts, as it affects where a part starts.
+        for &(from, to) in &parts {
+            if on_backbeat(&signal, &raw[from..to]) {
+                let moved = between(&raw[from..to]);
+                raw[from..to].copy_from_slice(&moved);
+            }
+        }
         (raw, parts) = place_cuts(&signal, &raw, &weights, &parts, duration);
         weights = raw.iter().map(|&t| onset_at(&signal, t, 0.01) as f64 + 0.01).collect();
     }
@@ -137,6 +146,24 @@ pub fn analyze_with(samples: &[f32], sample_rate: f32, hints: Hints) -> Analysis
         }
         joined.push((from, to, grid));
     }
+    let mut moved: Vec<(usize, Vec<f64>)> = Vec::new();
+    for (from, to, grid) in &mut joined {
+        match grid {
+            Some((period, phase)) => {
+                let beats = regular(*period, *phase, begin(*from), end(*to));
+                if on_backbeat(&signal, &beats) && !starts_on_beat(&signal, *period, *phase % *period, 1) {
+                    *phase = (*phase + *period / 2.0) % *period;
+                }
+            }
+            None if on_backbeat(&signal, &raw[*from..*to]) => moved.push((*from, between(&raw[*from..*to]))),
+            None => {}
+        }
+    }
+    for (from, beats) in moved {
+        raw[from..from + beats.len()].copy_from_slice(&beats);
+    }
+    let begin = |i: usize| if i == 0 { 0.0 } else { raw[i] };
+    let end = |i: usize| if i < raw.len() { raw[i] } else { duration };
     // Parts of one recording usually share their metre, so all of them have a say in it.
     let usual = (joined.len() > 1).then(|| {
         let mut votes = [0.0f32; 8];
@@ -183,7 +210,8 @@ fn steady_grid(signal: &Signal, raw: &[f64], weights: &[f64], begin: f64, end: f
 
 /// One grid for two neighbouring stretches, if they share tempo and subdivisions.
 fn join(signal: &Signal, a: Grid, b: Grid, span_a: (f64, f64), span_b: (f64, f64)) -> Option<Grid> {
-    if (a.0 / b.0 - 1.0).abs() > 0.005 {
+    // The tempo of a short stretch is known only roughly; the fit below has the final say.
+    if (a.0 / b.0 - 1.0).abs() > 0.01 {
         return None;
     }
     // Positions may differ by whole sixteenths, as each was chosen from less music.
@@ -271,9 +299,13 @@ fn regular(period: f64, phase: f64, begin: f64, end: f64) -> Vec<f64> {
 
 /// Strongest onset within `reach` seconds of a time.
 fn onset_at(signal: &Signal, time: f64, reach: f64) -> f32 {
+    peak_near(signal, &signal.env, time, reach)
+}
+
+fn peak_near(signal: &Signal, env: &[f32], time: f64, reach: f64) -> f32 {
     let frame = |t: f64| ((t - ONSET_DELAY).max(0.0) * signal.frame_rate as f64).round() as usize;
-    let end = (frame(time + reach) + 1).min(signal.env.len());
-    signal.env[frame(time - reach).min(end)..end].iter().fold(0.0, |m, &v| m.max(v))
+    let end = (frame(time + reach) + 1).min(env.len());
+    env[frame(time - reach).min(end)..end].iter().fold(0.0, |m, &v| m.max(v))
 }
 
 /// The constant tempo that hits most of the onsets the tracked beats hit, and its share of them.
@@ -283,7 +315,8 @@ fn fit_grid(signal: &Signal, raw: &[f64], weights: &[f64], parts: &[(usize, usiz
         // Capped, so that a few loud hits do not decide alone.
         beats.map(|t| onset_at(signal, t, 0.015).min(4.0)).sum()
     };
-    let tracked = hits(&mut raw.iter().copied());
+    // In swing, the beats may have been moved off the loudest accents, which any grid can hit.
+    let tracked = hits(&mut raw.iter().copied()).max(hits(&mut between(raw).into_iter()));
     let half = raw.len() / 2;
     // The tracker may have slipped, so its halves and parts are candidates as well.
     let mut best = (0.0f32, 0.0, 0.0);
@@ -326,6 +359,36 @@ fn fit_grid(signal: &Signal, raw: &[f64], weights: &[f64], parts: &[(usize, usiz
 /// Whether the differences between parts are tracking slips rather than real tempo changes.
 fn one_tempo(((period, _), share): (Grid, f32), raw: &[f64], weights: &[f64], parts: &[(usize, usize)]) -> bool {
     share >= SAME_TEMPO && parts.iter().all(|&(a, b)| b - a < 12 || (fit_constant(&raw[a..b], &weights[a..b]).0 / period - 1.0).abs() < 0.03)
+}
+
+/// Whether these beats are the backbeat of swing. There, the bass often plays on the beat and
+/// the backbeat alike, but the loud, higher accents belong to the latter. Limited to swung
+/// notes, as in straight music the loudest accents are usually on the beat.
+fn on_backbeat(signal: &Signal, beats: &[f64]) -> bool {
+    const ENOUGH: usize = 24;
+    if beats.len() < ENOUGH {
+        return false;
+    }
+    let period = (beats[beats.len() - 1] - beats[0]) / (beats.len() - 1) as f64;
+    // Half beats must be the quarter notes of swing, which is rarely slower or faster than this.
+    if !(70.0..=140.0).contains(&(60.0 / period)) {
+        return false;
+    }
+    // Average onset at a place within the beat.
+    let mean = |env: &[f32], place: f64| {
+        let level = |w: &[f64]| peak_near(signal, env, w[0] + place * (w[1] - w[0]), 0.03 * period).min(4.0);
+        beats.windows(2).map(level).sum::<f32>() / (beats.len() - 1) as f32
+    };
+    let upper = |place: f64| mean(&signal.upper, place);
+    let swung = upper(1.0 / 3.0) + upper(5.0 / 6.0) > 1.4 * (upper(0.25) + upper(0.75));
+    let even_bass = mean(&signal.bass, 0.5) > 0.7 * mean(&signal.bass, 0.0);
+    swung && even_bass && upper(0.0) > 1.3 * upper(0.5)
+}
+
+/// Beats halfway between the given ones, starting before the first.
+fn between(beats: &[f64]) -> Vec<f64> {
+    let first = beats[0] - (beats[1] - beats[0]) / 2.0;
+    [first].into_iter().chain(beats.windows(2).map(|w| (w[0] + w[1]) / 2.0)).collect()
 }
 
 /// Prefers a whole number of BPM if the onsets support it equally well.
@@ -903,8 +966,9 @@ fn standardise(mut v: Vec<f32>) -> Vec<f32> {
     v
 }
 
-/// Onset strength over all frequencies, and below about 170 Hz only; and see `Signal::novelty`.
-fn onset_envelopes(x: &[f32], frame_rate: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+/// Onset strength over all frequencies, below about 170 Hz, and above about 260 Hz; and see
+/// `Signal::novelty`.
+fn onset_envelopes(x: &[f32], frame_rate: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
     if x.len() < FFT_SIZE * 2 {
         return Default::default();
     }
@@ -927,7 +991,9 @@ fn onset_envelopes(x: &[f32], frame_rate: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>)
     let mut history: Vec<[f32; BANDS]> = Vec::with_capacity(count);
     let mut flux = vec![0.0f32; count];
     let mut bass = vec![0.0f32; count];
+    let mut upper = vec![0.0f32; count];
     let bass_bands = edges.iter().take_while(|&&e| e <= 8).count() - 1;
+    let upper_bands = edges.iter().take_while(|&&e| e < 12).count();
     let (mut re, mut im) = (vec![0.0f32; FFT_SIZE], vec![0.0f32; FFT_SIZE]);
     for n in 0..count {
         for i in 0..FFT_SIZE {
@@ -947,11 +1013,12 @@ fn onset_envelopes(x: &[f32], frame_rate: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>)
             let rise = |b: usize| (bands[b] - history[n - 2][b]).max(0.0);
             flux[n] = (0..BANDS).map(rise).sum();
             bass[n] = (0..bass_bands).map(rise).sum();
+            upper[n] = (upper_bands..BANDS).map(rise).sum();
         }
         history.push(bands);
     }
 
-    (normalise(&flux, frame_rate), normalise(&bass, frame_rate), changes(&history, frame_rate))
+    (normalise(&flux, frame_rate), normalise(&bass, frame_rate), normalise(&upper, frame_rate), changes(&history, frame_rate))
 }
 
 /// Difference between the average spectra just before and after each frame.
@@ -1588,6 +1655,45 @@ mod tests {
             runs.into_iter().map(|r| r.join().unwrap()).collect()
         });
         assert!(ok.iter().all(|&o| o), "{ok:?}");
+    }
+
+    /// Swing counted in half notes: bass on every quarter, a loud high accent on the backbeat,
+    /// and a ride cymbal with a skip note after it.
+    fn swing(bpm: f64, first: f64, bars: usize) -> Vec<f32> {
+        let sr = 44_100.0f32;
+        let quarter = 30.0 / bpm;
+        let mut out = vec![0.0f32; ((first + (bars * 8) as f64 * quarter + 0.5) * sr as f64) as usize];
+        let mut noise = Noise(4242);
+        let mut hit = |t: f64, len: f32, f: &mut dyn FnMut(f32) -> f32| {
+            let start = (t * sr as f64) as usize;
+            for i in 0..(len * sr) as usize {
+                if let Some(v) = out.get_mut(start + i) {
+                    *v += f(i as f32 / sr);
+                }
+            }
+        };
+        for q in 0..bars * 8 {
+            let t = first + q as f64 * quarter;
+            let root = [65.4f32, 55.0, 73.4, 49.0][q / 8 % 4] * [1.0, 1.26, 1.5, 1.26][q % 4];
+            hit(t, 0.28, &mut |t| (2.0 * PI * root * t).sin() * (-t * 9.0).exp() * 0.5 * (t * 200.0).min(1.0));
+            hit(t, 0.05, &mut |t| noise.next() * (-t * 90.0).exp() * 0.1);
+            if q % 2 == 1 {
+                hit(t, 0.12, &mut |t| ((2.0 * PI * 523.0 * t).sin() + (2.0 * PI * 659.0 * t).sin() + noise.next()) * (-t * 30.0).exp() * 0.25);
+                hit(t + quarter * 2.0 / 3.0, 0.05, &mut |t| noise.next() * (-t * 90.0).exp() * 0.1);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn swing_is_not_counted_on_the_backbeat() {
+        for (bpm, first) in [(98.0, 0.4), (88.0, 0.27), (110.0, 0.35)] {
+            let a = analyze(&swing(bpm, first, 14), 44_100.0);
+            println!("swing {bpm}: {:.2?}", a.sections);
+            let [s] = &a.sections[..] else { panic!("{:?}", a.sections) };
+            let off = (s.start - first + 30.0 / bpm).rem_euclid(60.0 / bpm) - 30.0 / bpm;
+            assert!((s.bpm - bpm).abs() < 0.1 && off.abs() < 0.03, "{bpm}: off by {off}");
+        }
     }
 
     #[test]
