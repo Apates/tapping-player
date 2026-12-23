@@ -1,7 +1,10 @@
 import wasmUrl from './generated/dsp.wasm?url';
 
 export interface DetectedSection {
-  start: number; bpm: number; beatsPerBar: number; steady: boolean;
+  start: number;
+  /** Beats before the first full bar. */
+  pickup: number;
+  bpm: number; beatsPerBar: number; steady: boolean;
   /** False if another bar length fits nearly as well. */
   clear: boolean;
   /** How much better this bar start fits than the next best beat. */
@@ -32,9 +35,9 @@ self.onmessage = async (event: MessageEvent<{ samples: Float32Array; sampleRate:
   const read = (index: number, length: number) => [...new Float64Array(dsp.memory.buffer, output + index * 8, length)];
   const count = read(0, 1)[0]!;
   const sections = Array.from({ length: count }, (_, i) => {
-    const [start, bpm, beatsPerBar, steady, clear, lead, otherBpm] = read(1 + i * 7, 7) as [number, number, number, number, number, number, number];
-    return { start, bpm, beatsPerBar, steady: steady === 1, clear: clear === 1, lead, otherBpm };
+    const [start, pickup, bpm, beatsPerBar, steady, clear, lead, otherBpm] = read(1 + i * 8, 8) as [number, number, number, number, number, number, number, number];
+    return { start, pickup, bpm, beatsPerBar, steady: steady === 1, clear: clear === 1, lead, otherBpm };
   });
-  const at = 1 + count * 7;
+  const at = 1 + count * 8;
   self.postMessage({ sections, beats: read(at + 1, read(at, 1)[0]!) } satisfies AnalysisResult);
 };

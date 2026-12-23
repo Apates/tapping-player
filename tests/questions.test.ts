@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nextQuestion, type Topic } from '../src/questions.ts';
 
-const sure = { start: 0, bpm: 90, beatsPerBar: 4, steady: true, clear: true, lead: Infinity, otherBpm: 0 };
+const sure = { start: 0, pickup: 0, bpm: 90, beatsPerBar: 4, steady: true, clear: true, lead: Infinity, otherBpm: 0 };
 const ask = (sections: Partial<typeof sure>[], ...asked: Topic[]) =>
   nextQuestion({ sections: sections.map((s) => ({ ...sure, ...s })), beats: [] }, new Set(asked));
 

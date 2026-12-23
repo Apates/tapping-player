@@ -92,10 +92,37 @@ test('shifting the bar moves accents by whole beats and keeps the beats', () => 
   // Before the start of the recording, the bar wraps around.
   const early = shiftBeats(shiftBeats(shiftBeats(single, 0, -1), 0, -1), 0, -1);
   assert.deepEqual(accented(early, 6), [1.6, 3.6, 5.6]);
-  // A change moves by its own beats, but never off the beat to squeeze past a neighbour.
-  near(shiftBeats(map, 1, -1).sections[1]!.start, 4.1);
-  const tight: TempoMap = { ...map, sections: [section(1.1, 120, 4), section(1.9, 60, 3)] };
-  assert.equal(shiftBeats(tight, 1, -1), tight);
+  // A change stays where the music changes; only its accents move.
+  const shifted = shiftBeats(map, 1, -1);
+  near(shifted.sections[1]!.start, 5.1);
+  assert.deepEqual(layOut(shifted, 12).times, layOut(map, 12).times);
+  assert.deepEqual(accented(shifted, 12), [1.1, 3.1, 7.1, 10.1]);
+  assert.deepEqual(accented(shiftBeats(shifted, 1, 1), 12), accented(map, 12));
+});
+
+test('a section can start within a bar', () => {
+  const cut: TempoMap = { ...map, sections: [section(1.1, 120, 4), { ...section(5.1, 60, 4), pickup: 3 }] };
+  assert.deepEqual(accented(cut, 14), [1.1, 3.1, 8.1, 12.1]);
+  // At half the tempo, the beat at 5.1 no longer belongs to the section.
+  assert.deepEqual(accented(scaleTempo(cut, 1, 0.5), 20), [1.1, 3.1, 5.1, 8.1, 16.1]);
+  assert.ok(accented(scaleTempo(cut, 1, 2), 14).includes(8.1));
+});
+
+test('after deleting a change, the previous tempo goes on until the next one', () => {
+  const live = { ...section(0, 60, 4), tracked: true };
+  const found = [0, 1, 2.1, 3, 4, 20, 21.5, 23];
+  // Followed by a constant tempo, and by one that also follows the recording.
+  for (const middle of [section(5, 150, 4), { ...section(5, 150, 4), tracked: true }]) {
+    const m: TempoMap = { sections: [live, middle, { ...section(20, 40, 4), tracked: true }], tracked: middle.tracked ? [...found.slice(0, 5), 5, 5.4, 5.8, 6.2, ...found.slice(5)] : found, edited: false };
+    const { times } = layOut(removeChange(m, 1), 24);
+    assert.deepEqual(times, [0, 1, 2.1, ...Array.from({ length: 17 }, (_, i) => i + 3), 20, 21.5, 23]);
+  }
+  // Beats left over from before a section was set to a constant tempo do not come back.
+  const stale: TempoMap = { sections: [live, section(5, 150, 4)], tracked: [0, 1, 2, 3, 4, 5, 5.4, 5.8], edited: true };
+  assert.deepEqual(layOut(removeChange(stale, 1), 8).times, [0, 1, 2, 3, 4, 5, 6, 7]);
+  // Dividing a section and undoing that changes nothing.
+  const one: TempoMap = { sections: [live], tracked: [0, 1, 2.1, 3, 4.2, 5], edited: false };
+  assert.deepEqual(removeChange(addChange(one, 3).map, 1).tracked, one.tracked);
 });
 
 test('shifting the bar follows tracked beats', () => {

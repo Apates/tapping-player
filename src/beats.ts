@@ -2,8 +2,10 @@ import { lowerBound } from './transport.ts';
 
 /** A stretch with one tempo and one metre. */
 export interface Section {
-  /** First beat of a bar. A section lasts until the next one starts; the first also covers everything before it. */
+  /** First beat. A section lasts until the next one starts; the first also covers everything before it. */
   start: number;
+  /** Beats before the first full bar, if the section starts within one. Never used by the first section. */
+  pickup?: number;
   bpm: number;
   beatsPerBar: number;
   /** Note value of one beat: the lower number of the metre. */
@@ -44,11 +46,17 @@ export function layOut(map: TempoMap, duration: number): Beats {
     if (s.tracked) {
       for (const t of map.tracked) if (t >= from - 0.02 && t < to) times.push(Math.max(0, t));
       phase = Math.max(0, nearestIndex(times.slice(base), s.start));
+      // Beyond the beats found in the recording, carry on at their latest tempo.
+      const known = times.slice(Math.max(base, times.length - 9));
+      const last = known.at(-1) ?? s.start - period;
+      const gap = known.length > 1 ? (last - known[0]!) / (known.length - 1) : period;
+      for (let t = last + gap; t < to; t += gap) times.push(t);
     } else {
       const first = n ? 0 : Math.ceil(-s.start / period);
       for (let i = first; s.start + i * period < to; i++) times.push(Math.max(0, s.start + i * period));
       phase = -first;
     }
+    phase += n ? s.pickup ?? 0 : 0;
     for (let i = base + (phase % s.beatsPerBar); i < times.length; i += s.beatsPerBar) accents.add(i);
   });
   return { times, accents };
@@ -80,17 +88,26 @@ export function setMetre(map: TempoMap, index: number, value: string): TempoMap 
   return replace(map, index, { beatsPerBar, unit });
 }
 
-/** Doubles (2) or halves (0.5) a section's tempo, keeping its bar start on a beat. */
+/** Doubles (2) or halves (0.5) a section's tempo, keeping its bar starts on a beat. */
 export function scaleTempo(map: TempoMap, index: number, factor: 2 | 0.5): TempoMap {
   const s = map.sections[index]!;
   const bpm = s.bpm * factor;
   if (bpm < MIN_BPM || bpm > MAX_BPM) return map;
+  const pickup = index ? s.pickup ?? 0 : 0;
+  // Halving drops every other beat, which must not be the ones that start bars.
+  const start = factor === 0.5 && pickup % 2 ? beatFrom(map, index, 1) ?? s.start : s.start;
   const tracked = !s.tracked ? map.tracked : changeTracked(map, index, (t) => {
     if (factor === 2) return t.flatMap((b, i) => (i + 1 < t.length ? [b, (b + t[i + 1]!) / 2] : [b]));
-    const parity = Math.max(0, nearestIndex(t, s.start)) % 2;
+    const parity = Math.max(0, nearestIndex(t, start)) % 2;
     return t.filter((_, i) => i % 2 === parity);
   });
-  return { ...replace(map, index, { bpm }), tracked };
+  return { ...replace(map, index, { bpm, start, pickup: Math.floor(pickup * factor) % s.beatsPerBar }), tracked };
+}
+
+/** Time of the beat `count` beats after a section's start, if there is one. */
+function beatFrom(map: TempoMap, index: number, count: number): number | undefined {
+  const s = map.sections[index]!;
+  return s.tracked ? map.tracked[nearestIndex(map.tracked, s.start) + count] : s.start + (count * 60) / s.bpm;
 }
 
 /** Moves a section's start, keeping it between its neighbours. */
@@ -99,6 +116,9 @@ export function moveStart(map: TempoMap, index: number, start: number): TempoMap
   const high = (map.sections[index + 1]?.start ?? Infinity) - 0.25;
   return replace(map, index, { start: Math.min(high, Math.max(low, start)) });
 }
+
+/** Starts a section at a time chosen by hand, which becomes the first beat of a bar. */
+export const startBar = (map: TempoMap, index: number, time: number) => replace(moveStart(map, index, time), index, { pickup: 0 });
 
 /** Shifts a section's beats slightly, to line the click up with the music. */
 export function nudge(map: TempoMap, index: number, seconds: number): TempoMap {
@@ -113,11 +133,11 @@ export function nudge(map: TempoMap, index: number, seconds: number): TempoMap {
 /** Moves where a section's bars start by whole beats, leaving the beats themselves alone. */
 export function shiftBeats(map: TempoMap, index: number, count: number): TempoMap {
   const s = map.sections[index]!;
-  const at = s.tracked ? nearestIndex(map.tracked, s.start) : 0;
-  const target = (n: number) => (s.tracked ? map.tracked[at + n] : s.start + (n * 60) / s.bpm);
-  let start = target(count);
+  // Later sections keep their start, as that is where the music changes.
+  if (index) return replace(map, index, { pickup: (((s.pickup ?? 0) + count) % s.beatsPerBar + s.beatsPerBar) % s.beatsPerBar });
+  let start = beatFrom(map, index, count);
   // The first section repeats every bar, so before the beginning the same place in the next bar will do.
-  if (index === 0 && (start === undefined || start < 0)) start = target(count + s.beatsPerBar);
+  if (start === undefined || start < 0) start = beatFrom(map, index, count + s.beatsPerBar);
   if (start === undefined) return map;
   const moved = moveStart(map, index, start);
   // Squeezed against a neighbour, it would no longer sit on a beat.
@@ -130,10 +150,17 @@ export function addChange(map: TempoMap, time: number): { map: TempoMap; index: 
   if (near >= 0) return { map, index: near };
   const at = map.sections.findLastIndex((s) => s.start < time);
   if (at < 0) return { map, index: 0 };
-  const sections = map.sections.toSpliced(at + 1, 0, { ...map.sections[at]!, start: time });
+  const sections = map.sections.toSpliced(at + 1, 0, { ...map.sections[at]!, start: time, pickup: 0 });
   return { map: { ...map, sections, edited: true }, index: at + 1 };
 }
 
+/** Removes a change, so that the section before it continues in its place. */
 export function removeChange(map: TempoMap, index: number): TempoMap {
-  return index ? { ...map, edited: true, sections: map.sections.toSpliced(index, 1) } : map;
+  if (!index) return map;
+  const before = map.sections[index - 1]!, removed = map.sections[index]!;
+  // Beats tracked for the removed section must not live on in the previous one, unless
+  // this was one tracked section that had been divided by hand.
+  const divided = before.tracked && removed.tracked && before.bpm === removed.bpm;
+  const tracked = divided ? map.tracked : changeTracked(map, index, () => []);
+  return { ...map, edited: true, tracked, sections: map.sections.toSpliced(index, 1) };
 }

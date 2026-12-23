@@ -2,8 +2,10 @@
 //!
 //! 1. Spectral-flux onset envelope.
 //! 2. Tempo over time: windowed autocorrelation, smoothed by a Viterbi search.
-//! 3. Beat tracking by dynamic programming, using the local tempo.
-//! 4. Splitting the beats wherever the tempo changes abruptly.
+//! 3. Beat tracking by dynamic programming, using the local tempo. The beat may be cut off at
+//!    any moment, as in medleys edited from several recordings.
+//! 4. Splitting the beats at such cuts and wherever else the tempo changes abruptly, then
+//!    letting the parts compete for the exact place of each cut.
 //! 5. Bar length and bar starts within each part, again allowing changes.
 
 use std::f32::consts::PI;
@@ -21,9 +23,11 @@ const ONSET_DELAY: f64 = 0.030;
 /// A stretch of music with one tempo and one bar length.
 #[derive(Debug, Clone)]
 pub struct Section {
-    /// Time of a bar's first beat; where the section begins, except for the first
-    /// section, which also covers everything before it.
+    /// The first beat of the section. The first section starts with a bar, and also covers
+    /// everything before it.
     pub start: f64,
+    /// Beats before the first full bar, as a recording may be cut in the middle of one.
+    pub pickup: usize,
     pub bpm: f64,
     pub bar: usize,
     /// False if the tempo wanders, so that only `Analysis::beats` describes it.
@@ -60,6 +64,8 @@ struct Signal {
     rate: f32,
     env: Vec<f32>,
     bass: Vec<f32>,
+    /// How much the sound changes at each frame, relative to the average.
+    novelty: Vec<f32>,
     frame_rate: f32,
 }
 
@@ -75,24 +81,37 @@ pub fn analyze_with(samples: &[f32], sample_rate: f32, hints: Hints) -> Analysis
         .collect();
     let rate = sample_rate / factor as f32;
     let frame_rate = rate / HOP as f32;
-    let (env, bass) = onset_envelopes(&mono, frame_rate);
+    let (env, bass, novelty) = onset_envelopes(&mono, frame_rate);
     if env.len() < (frame_rate * 4.0) as usize || env.iter().all(|&v| v == 0.0) {
         return Analysis::default();
     }
-    let signal = Signal { mono, rate, env, bass, frame_rate };
+    let signal = Signal { mono, rate, env, bass, novelty, frame_rate };
 
-    let frames = track_beats(&signal.env, &tempo_curve(&signal.env, frame_rate));
+    let (frames, cuts) = track_beats(&signal.env, &tempo_curve(&signal.env, frame_rate), frame_rate);
     if frames.len() < 4 {
         return Analysis::default();
     }
-    let raw: Vec<f64> = frames
+    let mut raw: Vec<f64> = frames
         .iter()
         .map(|&f| f as f64 / frame_rate as f64 + ONSET_DELAY)
         .collect();
-    let weights: Vec<f64> = frames.iter().map(|&f| signal.env[f] as f64 + 0.01).collect();
+    let mut weights: Vec<f64> = frames.iter().map(|&f| signal.env[f] as f64 + 0.01).collect();
 
     let duration = signal.mono.len() as f64 / rate as f64;
-    let mut parts = split_by_tempo(&raw, &weights);
+    let mut parts = Vec::new();
+    for (from, to) in cuts.iter().copied().chain([raw.len()]).scan(0, |from, to| Some((std::mem::replace(from, to), to))) {
+        // Shorter pieces are the tracker searching for the beat.
+        if to - from >= 8 {
+            parts.extend(split_by_tempo(&raw[from..to], &weights[from..to]).into_iter().map(|(a, b)| (from + a, from + b)));
+        }
+    }
+    if parts.is_empty() {
+        parts.push((0, raw.len()));
+    }
+    if parts.len() > 1 {
+        (raw, parts) = place_cuts(&signal, &raw, &weights, &parts, duration);
+        weights = raw.iter().map(|&t| onset_at(&signal, t, 0.01) as f64 + 0.01).collect();
+    }
     // Syncopation can throw the tracker off for a while. If one constant tempo explains the
     // whole recording, that is the better answer.
     let mut out = Analysis::default();
@@ -118,8 +137,19 @@ pub fn analyze_with(samples: &[f32], sample_rate: f32, hints: Hints) -> Analysis
         }
         joined.push((from, to, grid));
     }
+    // Parts of one recording usually share their metre, so all of them have a say in it.
+    let usual = (joined.len() > 1).then(|| {
+        let mut votes = [0.0f32; 8];
+        for &(from, to, grid) in &joined {
+            let beats = grid.map_or_else(|| smooth(&raw[from..to]), |g| regular(g.0, g.1, begin(from), end(to)));
+            for (length, fit) in Accents::new(&signal, &beats).fits(0, beats.len()) {
+                votes[length] += fit * beats.len() as f32;
+            }
+        }
+        (3..8).max_by(|&a, &b| votes[a].total_cmp(&votes[b])).unwrap()
+    });
     for (from, to, grid) in joined {
-        analyze_part(&signal, &raw[from..to], grid, begin(from), end(to), hints, &mut out);
+        analyze_part(&signal, &raw[from..to], grid, begin(from), end(to), hints, usual, &mut out);
     }
     if let ([only], None) = (&mut out.sections[..], hints.bpm)
         && only.steady
@@ -177,8 +207,10 @@ fn join(signal: &Signal, a: Grid, b: Grid, span_a: (f64, f64), span_b: (f64, f64
 }
 
 /// Finds the bars of one stretch without abrupt tempo changes and appends its sections.
-/// Without a `tempo`, the tracked beats `raw` are used as they are.
-fn analyze_part(signal: &Signal, raw: &[f64], tempo: Option<Grid>, begin: f64, end: f64, hints: Hints, out: &mut Analysis) {
+/// Without a `tempo`, the tracked beats `raw` are used as they are. `usual` is the metre of the
+/// whole recording, if known.
+#[allow(clippy::too_many_arguments)]
+fn analyze_part(signal: &Signal, raw: &[f64], tempo: Option<Grid>, begin: f64, end: f64, hints: Hints, usual: Option<usize>, out: &mut Analysis) {
     let steady = tempo.is_some();
     let (mut period, phase) = tempo.unwrap_or_else(|| (fit_constant(raw, &vec![1.0; raw.len()]).0, 0.0));
     let mut grid: Vec<f64> = if steady {
@@ -188,19 +220,19 @@ fn analyze_part(signal: &Signal, raw: &[f64], tempo: Option<Grid>, begin: f64, e
         smooth(raw)
     };
     let mut accents = Accents::new(signal, &grid);
-    let whole = accents.best_bar(0, grid.len(), hints.bar);
+    let whole = accents.best_bar(0, grid.len(), hints.bar, usual);
     // Fast odd metres are easily tracked at half speed. If bars of the same odd length also
     // fit at double speed, that is the real tempo: a true slow 3/4 would show bars of six.
     if hints.bpm.is_none() && whole.clear && whole.beats % 2 == 1 && 120.0 / period <= MAX_BPM as f64 {
         let fine = halve_gaps(&grid);
         let fast = Accents::new(signal, &fine);
-        let bar = fast.best_bar(0, fine.len(), hints.bar);
+        let bar = fast.best_bar(0, fine.len(), hints.bar, usual);
         if bar.clear && bar.beats == whole.beats {
             (grid, accents, period) = (fine, fast, period / 2.0);
         }
     }
 
-    let mut bars = accents.split_by_bar(hints);
+    let mut bars = accents.split_by_bar(hints, usual);
     if steady && begin == 0.0 && bars.len() == 1 && starts_on_beat(signal, period, phase % period, bars[0].0.beats) {
         // The grid may begin just before zero, in which case its first beat is still this one.
         bars[0].1 = 0;
@@ -208,27 +240,20 @@ fn analyze_part(signal: &Signal, raw: &[f64], tempo: Option<Grid>, begin: f64, e
     }
     for (n, (bar, first)) in bars.into_iter().enumerate() {
         let mut start = grid.get(first).copied().unwrap_or(begin);
-        // The beat where the tempo changes is only roughly known. Prefer the bar start that
-        // completes a bar of the previous section, then the closest one.
-        if let (0, true, Some(last)) = (n, steady, out.sections.last()) {
-            let length = bar.beats as f64 * period;
-            let cost = |t: f64| {
-                let bars = (t - last.start) * last.bpm / 60.0 / last.bar as f64;
-                let broken = if last.steady { (bars - bars.round()).abs() } else { 0.0 };
-                broken + 0.3 * (t - begin).abs() / length
-            };
-            start = [start - length, start, start + length]
-                .into_iter()
-                .min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
-                .unwrap();
-        }
-        if out.sections.is_empty() && start < 0.0 {
-            start += bar.beats as f64 * period;
+        let mut pickup = 0;
+        if out.sections.is_empty() {
+            if start < 0.0 {
+                start += bar.beats as f64 * period;
+            }
+        } else if n == 0 {
+            // The new beat counts from the cut on, wherever the bar starts.
+            start = grid[0];
+            pickup = accents.pickup(&bar);
         }
         if out.sections.last().is_some_and(|s| start <= s.start) {
             continue;
         }
-        out.sections.push(Section { start, bpm: 60.0 / period, bar: bar.beats, steady, clear: bar.clear, lead: bar.lead, other_bpm: None });
+        out.sections.push(Section { start, pickup, bpm: 60.0 / period, bar: bar.beats, steady, clear: bar.clear, lead: bar.lead, other_bpm: None });
     }
     if !steady {
         out.beats.extend(grid);
@@ -478,19 +503,145 @@ fn split_by_tempo(beats: &[f64], weights: &[f64]) -> Vec<(usize, usize)> {
     }
     cuts.reverse();
 
+    // Within a performance that wanders anyway, a moderate change is part of the wandering.
+    let wanders = |a: usize, b: usize| line(a, b).0 / (b - a) as f64 > JITTER * JITTER;
     let mut parts = vec![(0, cuts[1])];
     for w in cuts.windows(3) {
         let (left, right) = (line(w[0], w[1]), line(w[1], w[2]));
         let ratio = (right.1 / left.1).ln().abs();
         let at = w[1] as f64 - 0.5;
         let jump = ((right.2 + right.1 * at) - (left.2 + left.1 * at)).abs();
-        if ratio > 0.05 || jump > 0.2 * left.1 {
+        let start = parts[parts.len() - 1].0;
+        let limit = if wanders(start, w[1]) { 0.09 } else { 0.05 };
+        if ratio > limit || jump > 0.2 * left.1 {
             parts.push((w[1], w[2]));
         } else {
             parts.last_mut().unwrap().1 = w[2];
         }
     }
     parts
+}
+
+/// Beats of the part `beats[from..to]`, continued in both directions over the whole recording.
+/// Also returns the beat period.
+fn extended(beats: &[f64], weights: &[f64], (from, to): (usize, usize), duration: f64) -> (Vec<f64>, f64) {
+    /// Beats that determine the tempo at either end if it varies.
+    const NEAR: usize = 12;
+    let part = &beats[from..to];
+    let (period, phase, error) = fit_constant(part, &weights[from..to]);
+    if error < 0.02 {
+        return (regular(period, phase, 0.0, duration), period);
+    }
+    let near = NEAR.min(part.len());
+    let head = fit_constant(&part[..near], &weights[from..from + near]);
+    let tail = fit_constant(&part[part.len() - near..], &weights[to - near..to]);
+    let mut out = regular(head.0, head.1, 0.0, part[0] - 0.2 * head.0);
+    out.extend(smooth(part));
+    out.extend(regular(tail.0, tail.1, part[part.len() - 1] + 0.7 * tail.0, duration));
+    (out, period)
+}
+
+/// Lets the beats of all parts compete for the whole recording, so that each cut ends up where
+/// one beat really stops and the next one starts, and parts explained by a neighbour vanish.
+/// Returns beats and parts anew.
+fn place_cuts(signal: &Signal, beats: &[f64], weights: &[f64], parts: &[(usize, usize)], duration: f64) -> (Vec<f64>, Vec<(usize, usize)>) {
+    /// Cost of a cut, and how much of it is waived where the sound changes abruptly.
+    const CUT: f32 = 8.0;
+    const WAIVED: f32 = 5.0;
+    const LATE: f64 = 0.08;
+    /// Seconds around its own part within which a beat may win time from others.
+    const NEIGHBOURHOOD: f64 = 8.0;
+    /// A beat this close to the next one, in periods, is dropped in favour of it.
+    const CROWDED: f64 = 0.4;
+    // Passages without a pulse yield random beats, which must not displace real ones.
+    let strength = |&(a, b): &(usize, usize)| beats[a..b].iter().map(|&t| onset_at(signal, t, 0.01).min(4.0)).sum::<f32>() / (b - a) as f32;
+    let strongest = parts.iter().map(strength).fold(0.0, f32::max);
+    let parts: Vec<(usize, usize)> = parts.iter().copied().filter(|p| strength(p) >= 0.5 * strongest).collect();
+    let candidates: Vec<(Vec<f64>, f64)> = parts.iter().map(|&p| extended(beats, weights, p, duration)).collect();
+    let mean = candidates.iter().map(|c| c.1).sum::<f64>() / candidates.len() as f64;
+    // The closer to the beat, the better. Loud onsets count for more, within limits.
+    let level = |v: f32| v.min(3.0 + (v - 3.0).max(0.0) * 0.2).min(6.0);
+    let hit = |t: f64| [0.01, 0.02, 0.03].iter().map(|&d| level(onset_at(signal, t, d))).sum::<f32>() / 3.0;
+    let frame = |t: f64| (((t - 0.02).max(0.0) * signal.frame_rate as f64) as usize).min(signal.novelty.len() - 1);
+    // Cost of cutting between two beats.
+    let cost = |from: f64, to: f64| {
+        // The change itself may be measured slightly late, but belongs to the beat it starts with.
+        let novelty = signal.novelty[frame(from + LATE)..=frame(to + LATE)].iter().fold(0.0f32, |m, &v| m.max(v));
+        CUT - (novelty - 1.0).clamp(0.0, WAIVED)
+    };
+    let probes = (duration / 0.05) as usize;
+    let average = (0..probes).map(|i| hit(i as f64 * 0.05)).sum::<f32>() / probes as f32;
+    let mut events: Vec<(f64, usize, usize)> =
+        candidates.iter().enumerate().flat_map(|(c, (times, _))| times.iter().enumerate().map(move |(i, &t)| (t, c, i))).collect();
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // For each candidate, scores up to and including each of its beats, and the beat before a cut.
+    let mut scores: Vec<Vec<f32>> = candidates.iter().map(|c| Vec::with_capacity(c.0.len())).collect();
+    let mut origins: Vec<Vec<Option<(usize, usize)>>> = scores.iter().map(|_| Vec::new()).collect();
+    for (t, c, i) in events {
+        let period = candidates[c].1;
+        let (first, end) = parts[c];
+        let near = t > beats[first] - NEIGHBOURHOOD && t < beats[end - 1] + NEIGHBOURHOOD;
+        // A beat counts for the time since the one before, so that neither fast nor slow wins by itself.
+        let strength = if near { hit(t) } else { 0.0 };
+        // `gap` is the time since the beat before, and `due` when one was expected at the latest.
+        let gain = |gap: f64, due: f64| (strength * gap.min(due) as f32 - average * gap as f32) / mean as f32;
+        let mut best = (if i > 0 { scores[c][i - 1] } else { 0.0 } + gain(period, period), None);
+        for (d, (times, other)) in candidates.iter().enumerate() {
+            if d == c {
+                continue;
+            }
+            let Some(last) = (0..scores[d].len()).rev().find(|&j| times[j] <= t - CROWDED * other) else { continue };
+            let score = scores[d][last] - cost(times[last], t) + gain(t - times[last], *other);
+            if score > best.0 {
+                best = (score, Some((d, last)));
+            }
+        }
+        scores[c].push(best.0);
+        origins[c].push(best.1);
+    }
+    let last = |c: usize| *scores[c].last().unwrap_or(&f32::MIN);
+    let mut c = (0..candidates.len()).max_by(|&a, &b| last(a).total_cmp(&last(b))).unwrap();
+    let mut i = scores[c].len() - 1;
+    // Pieces as (candidate, first beat, last beat), back to front.
+    let mut pieces = vec![(c, i, i)];
+    loop {
+        match origins[c][i] {
+            Some(origin) => {
+                (c, i) = origin;
+                pieces.push((c, i, i));
+            }
+            None if i == 0 => break,
+            None => i -= 1,
+        }
+        pieces.last_mut().unwrap().1 = i;
+    }
+    pieces.reverse();
+    let mut out: Vec<f64> = Vec::new();
+    let mut starts = vec![0];
+    for (n, &(c, mut first, last)) in pieces.iter().enumerate() {
+        let times = &candidates[c].0;
+        if n > 0 {
+            // Hardly audible beats say little about where a part starts; wait for real ones.
+            let hits: Vec<f32> = times[first..=last].iter().map(|&t| hit(t)).collect();
+            let audible = 0.35 * hits.iter().sum::<f32>() / hits.len() as f32;
+            let (mut sum, mut lowest, mut skip) = (0.0, 0.0, 0);
+            for (i, h) in hits.iter().enumerate().take(hits.len() - 1) {
+                sum += h - audible;
+                if sum < lowest {
+                    (lowest, skip) = (sum, i + 1);
+                }
+            }
+            first += skip;
+            let (before, period) = &candidates[pieces[n - 1].0];
+            let end = out[out.len() - 1] + 0.5 * period;
+            out.extend(before.iter().filter(|&&t| t > end && t <= times[first] - CROWDED * period));
+            starts.push(out.len());
+        }
+        out.extend(&times[first..=last]);
+    }
+    starts.push(out.len());
+    let parts = starts.windows(2).map(|w| (w[0], w[1])).collect();
+    (out, parts)
 }
 
 /// Adds a beat halfway between each pair.
@@ -522,7 +673,7 @@ struct Accents {
 
 impl Accents {
     fn new(signal: &Signal, beats: &[f64]) -> Self {
-        let Signal { mono, rate, env, bass, frame_rate } = signal;
+        let Signal { mono, rate, env, bass, frame_rate, .. } = signal;
         let reach = (0.04 * frame_rate) as usize;
         let peak = |e: &[f32], t: f64| {
             let centre = ((t - ONSET_DELAY).max(0.0) * *frame_rate as f64) as usize;
@@ -579,39 +730,61 @@ impl Accents {
         on / n as f32 - off / (to - from - n) as f32
     }
 
-    /// The bar length and first beat that best explain accents and chord changes in a range.
-    fn best_bar(&self, from: usize, to: usize, known: Option<usize>) -> Bar {
-        let count = to - from;
+    /// Beats before the first bar of a part that follows a cut. Parts usually start with a bar,
+    /// so anything else needs evidence.
+    fn pickup(&self, bar: &Bar) -> usize {
+        const EVIDENCE: f32 = 0.25;
+        let contrast = |first: usize| self.contrast(0, self.mix.len(), bar.beats, first);
+        let first = bar.first % bar.beats;
+        if contrast(first) - contrast(0) < EVIDENCE { 0 } else { first }
+    }
+
+    /// How well bars of each usual length explain a range.
+    fn fits(&self, from: usize, to: usize) -> Vec<(usize, f32)> {
+        [3, 4, 5, 7].into_iter().filter(|m| m * 4 <= to - from).map(|m| (m, self.fit(from, to, m).0)).collect()
+    }
+
+    /// How well bars of `m` beats explain a range, their best first beat and its lead.
+    fn fit(&self, from: usize, to: usize, m: usize) -> (f32, usize, f32) {
         // Unusual metres need clearer evidence.
-        let mut lengths = vec![(4, 0.0), (3, 0.05), (5, 0.25), (7, 0.25)];
-        if let Some(m) = known {
-            lengths = vec![(m, 0.0)];
-        }
-        let mut fits: Vec<(f32, usize, usize, f32)> = lengths
-            .into_iter()
-            .filter(|(m, _)| m * 4 <= count)
-            .map(|(m, penalty)| {
-                let mut places: Vec<(f32, usize)> = (0..m).map(|p| (self.contrast(from, to, m, from + p), p)).collect();
-                places.sort_by(|a, b| b.0.total_cmp(&a.0));
-                let (contrast, first) = places[0];
-                let lead = places.get(1).map_or(f32::INFINITY, |p| contrast - p.0);
-                // Only the true bar length repeats after one, two and three bars alike.
-                let pattern = (1..=3).map(|k| self.repeats(from, to, k * m)).fold(f32::MAX, f32::min);
-                (contrast + pattern - penalty, m, from + first, lead)
-            })
-            .collect();
+        let penalty = match m { 3 => 0.05, 5 | 7 => 0.25, _ => 0.0 };
+        let mut places: Vec<(f32, usize)> = (0..m).map(|p| (self.contrast(from, to, m, from + p), p)).collect();
+        places.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let (contrast, first) = places[0];
+        let lead = places.get(1).map_or(f32::INFINITY, |p| contrast - p.0);
+        // Only the true bar length repeats after one, two and three bars alike.
+        let pattern = (1..=3).map(|k| self.repeats(from, to, k * m)).fold(f32::MAX, f32::min);
+        (contrast + pattern - penalty, from + first, lead)
+    }
+
+    /// The bar length and first beat that best explain accents and chord changes in a range.
+    /// Without clear evidence over several bars, the `usual` length is assumed.
+    fn best_bar(&self, from: usize, to: usize, known: Option<usize>, usual: Option<usize>) -> Bar {
+        const ENOUGH_BARS: usize = 6;
+        let count = to - from;
+        let lengths = known.map_or(vec![4, 3, 5, 7], |m| vec![m]);
+        let bar = |&m: &usize| {
+            let (score, first, lead) = self.fit(from, to, m);
+            (score, m, first, lead)
+        };
+        let mut fits: Vec<(f32, usize, usize, f32)> = lengths.iter().filter(|&m| m * 4 <= count).map(bar).collect();
         fits.sort_by(|a, b| b.0.total_cmp(&a.0));
-        match fits[..] {
-            [] => Bar { beats: known.unwrap_or(4), first: from, clear: known.is_some(), lead: 0.0 },
-            [(score, beats, first, lead), ref rest @ ..] => {
-                let runner_up = rest.first().map_or(0.0, |f| f.0);
-                Bar { beats, first, clear: known.is_some() || score > 0.3 && score - runner_up > 0.2, lead }
-            }
+        let [(score, beats, first, lead), ref rest @ ..] = fits[..] else {
+            return Bar { beats: known.or(usual).unwrap_or(4), first: from, clear: known.is_some(), lead: 0.0 };
+        };
+        let runner_up = rest.first().map_or(0.0, |f| f.0);
+        let clear = known.is_some() || score > 0.3 && score - runner_up > 0.2;
+        if let (None, Some(usual)) = (known, usual)
+            && beats != usual
+            && !(clear && count >= ENOUGH_BARS * beats)
+        {
+            return Bar { clear: false, ..self.best_bar(from, to, Some(usual), None) };
         }
+        Bar { beats, first, clear, lead }
     }
 
     /// Bar lengths and the beats where they take effect.
-    fn split_by_bar(&self, hints: Hints) -> Vec<(Bar, usize)> {
+    fn split_by_bar(&self, hints: Hints, usual: Option<usize>) -> Vec<(Bar, usize)> {
         const LENGTHS: [usize; 4] = [3, 4, 5, 7];
         /// Evidence needed to abandon the running bar pattern.
         const CHANGE: f32 = 5.0;
@@ -619,7 +792,7 @@ impl Accents {
         const CUT_BAR: f32 = 1.5;
         const SHORTEST: usize = 12;
         let n = self.mix.len();
-        let whole = self.best_bar(0, n, hints.bar);
+        let whole = self.best_bar(0, n, hints.bar, usual);
         if n < 2 * SHORTEST || hints.constant || hints.bar.is_some() {
             return vec![(whole, whole.first)];
         }
@@ -662,7 +835,7 @@ impl Accents {
         // Keep only changes that hold up when each stretch is examined by itself.
         let mut out: Vec<(Bar, usize)> = Vec::new();
         for w in cuts.windows(2) {
-            let bar = if w[1] - w[0] >= SHORTEST && self.has_pulse(w[0], w[1]) { self.best_bar(w[0], w[1], None) } else { Bar { clear: false, ..whole } };
+            let bar = if w[1] - w[0] >= SHORTEST && self.has_pulse(w[0], w[1]) { self.best_bar(w[0], w[1], None, usual) } else { Bar { clear: false, ..whole } };
             match out.last() {
                 None => {
                     let bar = if bar.clear { bar } else { whole };
@@ -730,10 +903,10 @@ fn standardise(mut v: Vec<f32>) -> Vec<f32> {
     v
 }
 
-/// Onset strength over all frequencies, and below about 170 Hz only.
-fn onset_envelopes(x: &[f32], frame_rate: f32) -> (Vec<f32>, Vec<f32>) {
+/// Onset strength over all frequencies, and below about 170 Hz only; and see `Signal::novelty`.
+fn onset_envelopes(x: &[f32], frame_rate: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     if x.len() < FFT_SIZE * 2 {
-        return (Vec::new(), Vec::new());
+        return Default::default();
     }
     let window: Vec<f32> = (0..FFT_SIZE)
         .map(|i| 0.5 - 0.5 * (2.0 * PI * i as f32 / FFT_SIZE as f32).cos())
@@ -748,7 +921,7 @@ fn onset_envelopes(x: &[f32], frame_rate: f32) -> (Vec<f32>, Vec<f32>) {
 
     let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     if peak < 1e-5 {
-        return (Vec::new(), Vec::new());
+        return Default::default();
     }
     let count = (x.len() - FFT_SIZE) / HOP + 1;
     let mut history: Vec<[f32; BANDS]> = Vec::with_capacity(count);
@@ -778,7 +951,31 @@ fn onset_envelopes(x: &[f32], frame_rate: f32) -> (Vec<f32>, Vec<f32>) {
         history.push(bands);
     }
 
-    (normalise(&flux, frame_rate), normalise(&bass, frame_rate))
+    (normalise(&flux, frame_rate), normalise(&bass, frame_rate), changes(&history, frame_rate))
+}
+
+/// Difference between the average spectra just before and after each frame.
+fn changes(bands: &[[f32; BANDS]], frame_rate: f32) -> Vec<f32> {
+    let n = bands.len();
+    let reach = frame_rate as usize;
+    let mut sums = vec![[0.0f64; BANDS]; n + 1];
+    for (i, frame) in bands.iter().enumerate() {
+        sums[i + 1] = std::array::from_fn(|b| sums[i][b] + frame[b] as f64);
+    }
+    let mut out: Vec<f32> = (0..n)
+        .map(|i| {
+            if i < reach || i + reach > n {
+                return 0.0;
+            }
+            let step = |b: usize| (sums[i + reach][b] - 2.0 * sums[i][b] + sums[i - reach][b]).abs();
+            (0..BANDS).map(step).sum::<f64>() as f32
+        })
+        .collect();
+    let mean = out.iter().sum::<f32>() / n as f32;
+    if mean > 0.0 {
+        out.iter_mut().for_each(|v| *v /= mean);
+    }
+    out
 }
 
 /// Removes the local average, so loud passages do not dominate, and scales to unit RMS.
@@ -867,40 +1064,113 @@ fn tempo_curve(env: &[f32], frame_rate: f32) -> Vec<f32> {
     (0..env.len()).map(|i| path[((i + hop / 2) / hop).min(windows - 1)]).collect()
 }
 
-/// Ellis-style dynamic programming beat tracker, following the given local periods.
-fn track_beats(env: &[f32], periods: &[f32]) -> Vec<usize> {
-    const TIGHTNESS: f32 = 100.0;
-    let mean = periods.iter().sum::<f32>() / periods.len() as f32;
+/// Dynamic programming beat tracker. Follows one beat with slight changes of tempo, or cuts to
+/// another one at any moment, even in the middle of a beat. `periods` tells the approximate
+/// tempo around each frame. Returns the beats, and the indices of those following a cut.
+fn track_beats(env: &[f32], periods: &[f32], frame_rate: f32) -> (Vec<usize>, Vec<usize>) {
+    /// Cost of cutting, of changing the tempo by one frame per beat, and of a beat that is
+    /// one frame early or late (squared for more).
+    const CUT: f32 = 9.0;
+    const GLIDE: f32 = 0.7;
+    const LATE: f32 = 0.08;
+    /// Largest deviation of a beat in frames.
+    const LOOSE: usize = 4;
+    /// `periods` is blurred, so tempi found this many seconds away are possible, too.
+    const BLUR: f32 = 5.0;
+    /// Difference from `periods` allowed.
+    const RANGE: f32 = 0.07;
+    let n = env.len();
+    let mean = periods.iter().sum::<f32>() / n as f32;
     let local = gaussian(env, mean / 32.0);
-    let longest = periods.iter().fold(0.0f32, |m, &p| m.max(p)) as usize * 2 + 2;
-    let logs: Vec<f32> = (0..=longest).map(|lag| (lag.max(1) as f32).ln()).collect();
-    let mut total = local.clone();
-    let mut previous = vec![usize::MAX; env.len()];
-    for i in 0..env.len() {
-        let period = periods[i];
-        let log_period = period.ln();
-        let mut best = (0.0f32, usize::MAX);
-        for lag in ((period * 0.5) as usize).max(1)..=((period * 2.0) as usize).min(i) {
-            let d = logs[lag] - log_period;
-            let score = total[i - lag] - TIGHTNESS * d * d;
-            if score > best.0 {
-                best = (score, i - lag);
+    let average = local.iter().sum::<f32>() / n as f32;
+    let shortest = (periods.iter().fold(f32::MAX, |m, &p| m.min(p)) * (1.0 - RANGE)) as usize - 1;
+    let longest = (periods.iter().fold(0.0f32, |m, &p| m.max(p)) * (1.0 + RANGE)) as usize + 2;
+    let count = longest - shortest + 1;
+    let blocks = n / frame_rate as usize + 1;
+    let block = |i: usize| (i / frame_rate as usize).min(blocks - 1);
+    let mut allowed = vec![false; blocks * count];
+    for b in 0..blocks {
+        let reach = BLUR as usize;
+        for c in b.saturating_sub(reach)..=(b + reach).min(blocks - 1) {
+            let p = periods[(c * frame_rate as usize).min(n - 1)];
+            for k in 0..count {
+                allowed[b * count + k] |= ((shortest + k) as f32 / p - 1.0).abs() <= RANGE;
             }
         }
-        total[i] += best.0;
-        previous[i] = best.1;
     }
-    let tail = env.len().saturating_sub(periods[env.len() - 1] as usize + 1);
-    let mut at = (tail..env.len())
-        .max_by(|&a, &b| total[a].total_cmp(&total[b]))
-        .unwrap_or(0);
-    let mut beats = vec![at];
-    while previous[at] != usize::MAX {
-        at = previous[at];
+
+    /// The beat before: its frame and tempo, and whether there was a cut in between.
+    #[derive(Clone, Copy)]
+    struct Origin { back: u16, tempo: u16, cut: bool }
+    const NONE: Origin = Origin { back: 0, tempo: 0, cut: false };
+    // Scores of beats at recent frames, by tempo.
+    let ring = longest + LOOSE + 1;
+    let mut scores = vec![f32::MIN; ring * count];
+    let mut origins = vec![NONE; n * count];
+    // Best score of a beat whose successor is due after this frame, with that beat.
+    let mut open = vec![(f32::MIN, 0usize, 0usize); n + 2 * longest];
+    let mut end = (f32::MIN, 0usize, 0usize);
+    for i in 0..n {
+        let mut top = (f32::MIN, 0);
+        for k in 0..count {
+            scores[i % ring * count + k] = f32::MIN;
+            if !allowed[block(i) * count + k] {
+                continue;
+            }
+            let period = shortest + k;
+            // Starting afresh is free, which matters at the beginning only.
+            let mut best = (0.0f32, NONE);
+            if open[i].0 - CUT > best.0 {
+                best = (open[i].0 - CUT, Origin { back: (i - open[i].1) as u16, tempo: open[i].2 as u16, cut: true });
+            }
+            for back in period - LOOSE..=(period + LOOSE).min(i) {
+                let row = (i - back) % ring * count;
+                let late = LATE * (back.abs_diff(period) as f32).powi(2);
+                for j in k.saturating_sub(1)..=(k + 1).min(count - 1) {
+                    let score = scores[row + j] - late - GLIDE * j.abs_diff(k) as f32;
+                    if score > best.0 {
+                        best = (score, Origin { back: back as u16, tempo: j as u16, cut: false });
+                    }
+                }
+            }
+            // Relative to the average and to the time covered, so neither fast nor slow wins by itself.
+            let score = best.0 + (local[i].min(3.0) - average) * period as f32 / mean;
+            scores[i % ring * count + k] = score;
+            origins[i * count + k] = best.1;
+            if score > top.0 {
+                top = (score, k);
+            }
+        }
+        if top.0 > f32::MIN {
+            let period = shortest + top.1;
+            for slot in &mut open[i + period * 2 / 5..=i + period + LOOSE] {
+                if top.0 > slot.0 {
+                    *slot = (top.0, i, top.1);
+                }
+            }
+            if i + period + LOOSE >= n && top.0 > end.0 {
+                end = (top.0, i, top.1);
+            }
+        }
+    }
+    let (_, mut at, mut tempo) = end;
+    let (mut beats, mut cuts) = (vec![at], Vec::new());
+    loop {
+        let origin = origins[at * count + tempo];
+        if origin.back == 0 {
+            break;
+        }
+        if origin.cut {
+            cuts.push(beats.len());
+        }
+        at -= origin.back as usize;
+        tempo = origin.tempo as usize;
         beats.push(at);
     }
     beats.reverse();
-    beats
+    let mut cuts: Vec<usize> = cuts.into_iter().map(|c| beats.len() - c).collect();
+    cuts.reverse();
+    (beats, cuts)
 }
 
 /// Finds the constant period and phase that best match all beats, by maximising
@@ -1013,7 +1283,7 @@ pub extern "C" fn dsp_alloc(len: usize) -> *mut f32 {
 
 /// Analyses and frees the samples, given what the listener knows (see `Hints`; 0 stands for
 /// unknown). Returns a pointer to f64 values, valid for the module's lifetime: section count,
-/// then `[start, bpm, beats per bar, steady, clear, lead, other BPM or 0]` per section, then
+/// then `[start, pickup, bpm, beats per bar, steady, clear, lead, other BPM or 0]` per section, then
 /// beat count and beats.
 ///
 /// # Safety
@@ -1026,7 +1296,7 @@ pub unsafe extern "C" fn dsp_analyze(ptr: *mut f32, len: usize, sample_rate: f32
     let mut out = vec![a.sections.len() as f64];
     for s in &a.sections {
         let flag = |b: bool| b as u8 as f64;
-        out.extend([s.start, s.bpm, s.bar as f64, flag(s.steady), flag(s.clear), s.lead as f64, s.other_bpm.unwrap_or(0.0)]);
+        out.extend([s.start, s.pickup as f64, s.bpm, s.bar as f64, flag(s.steady), flag(s.clear), s.lead as f64, s.other_bpm.unwrap_or(0.0)]);
     }
     out.push(a.beats.len() as f64);
     out.extend(a.beats);
@@ -1272,6 +1542,76 @@ mod tests {
             });
         }
         assert_eq!(failed, 0);
+    }
+
+    /// Joins pieces of songs, given as (BPM, seconds into the song, seconds taken).
+    fn medley(pieces: &[(f64, f64, f64)]) -> Vec<f32> {
+        let mut out = Vec::new();
+        for &(bpm, from, length) in pieces {
+            let bars = ((from + length) * bpm / 240.0) as usize + 2;
+            let (audio, _) = song(Style::Rock, &[(bpm, 4, bars)], 0, 0.0, 1);
+            // The song's first beat comes after 0.2 s.
+            let start = ((from + 0.2) * 44_100.0) as usize;
+            out.extend(&audio[start..start + (length * 44_100.0) as usize]);
+        }
+        out
+    }
+
+    #[test]
+    fn places_unclean_cuts_exactly() {
+        let beats = |bpm: f64, n: f64| n * 60.0 / bpm;
+        // (pieces, beats before the first full bar of each piece)
+        type Case = (Vec<(f64, f64, f64)>, Vec<usize>);
+        let cases: Vec<Case> = vec![
+            // Cut in the middle of a beat, to nearly the same tempo and to the same one.
+            (vec![(145.0, 0.0, beats(145.0, 58.5)), (140.0, 0.0, beats(140.0, 64.0))], vec![0, 0]),
+            (vec![(120.0, 0.0, beats(120.0, 41.5)), (120.0, 0.0, beats(120.0, 48.0))], vec![0, 0]),
+            // An unfinished bar.
+            (vec![(140.0, 0.0, beats(140.0, 50.0)), (92.0, 0.0, beats(92.0, 40.0))], vec![0, 0]),
+            // The next song begins within a bar, too.
+            (vec![(100.0, 0.0, beats(100.0, 42.5)), (132.0, beats(132.0, 3.0), beats(132.0, 61.0))], vec![0, 1]),
+            (vec![(130.0, 0.0, beats(130.0, 47.3)), (96.0, 0.0, beats(96.0, 33.6)), (125.0, beats(125.0, 2.0), beats(125.0, 50.0))], vec![0, 0, 2]),
+        ];
+        let check = |(pieces, pickups): &Case| {
+            let a = analyze(&medley(pieces), 44_100.0);
+            let mut now = 0.0;
+            let mut ok = a.sections.len() == pieces.len();
+            for (i, (s, p)) in a.sections.iter().zip(pieces).enumerate() {
+                ok &= s.bar == 4 && (s.bpm - p.0).abs() < 0.3 && s.pickup == pickups[i] && (i == 0 || (s.start - now).abs() < 0.03);
+                now += p.2;
+            }
+            println!("{ok} {pieces:.2?}\n  -> {:.2?}", a.sections);
+            ok
+        };
+        let ok: Vec<bool> = std::thread::scope(|s| {
+            let runs: Vec<_> = cases.iter().map(|c| s.spawn(move || check(c))).collect();
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        assert!(ok.iter().all(|&o| o), "{ok:?}");
+    }
+
+    #[test]
+    fn passages_without_beats_get_no_tempo_of_their_own() {
+        let mut audio = medley(&[(140.0, 0.0, 24.0)]);
+        let mut noise = Noise(99);
+        // Held notes that change at irregular times.
+        let mut left = 0;
+        let mut pitch = 220.0;
+        for i in 0..(17.3 * 44_100.0) as usize {
+            if left == 0 {
+                left = ((1.6 + noise.next()) * 44_100.0) as usize;
+                pitch = 260.0 + 60.0 * noise.next();
+            }
+            left -= 1;
+            audio.push((2.0 * PI * pitch * i as f32 / 44_100.0).sin() * 0.05);
+        }
+        let back = audio.len() as f64 / 44_100.0;
+        audio.extend(medley(&[(92.0, 0.0, 26.0)]));
+        let a = analyze(&audio, 44_100.0);
+        println!("{:.2?}", a.sections);
+        assert_eq!(a.sections.len(), 2);
+        let bar = &a.sections[1];
+        assert!(bar.bar == 4 && (bar.start + bar.pickup as f64 * 60.0 / bar.bpm - back).abs() < 0.04, "{back}");
     }
 
     /// Plucked notes on a regular subdivision, `accents` marking the loud ones in a bar.

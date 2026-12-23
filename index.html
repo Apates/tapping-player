@@ -26,6 +26,9 @@
     <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
     <symbol id="i-speed" viewBox="0 0 24 24"><path d="M5.6 19a9 9 0 1 1 12.8 0M12 14l4-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="14" r="2"/></symbol>
     <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-snap" viewBox="0 0 24 24"><path d="M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+    <symbol id="i-free" viewBox="0 0 24 24"><path d="M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M3 21L21 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
   </svg>
 
@@ -48,14 +51,19 @@
     <section class="parts" aria-labelledby="h-parts">
       <div class="head">
         <h2 id="h-parts">Checkpoints</h2>
-        <button id="add-mark">+ Add</button>
+        <button class="icon snap" aria-label="Snap to beats" title="Snap to beats" aria-pressed="true"><svg aria-hidden="true"><use href="#i-snap"/></svg></button>
+        <button id="add-mark" class="icon" aria-label="Add checkpoint at the playhead" title="Add checkpoint at the playhead"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
       </div>
       <p id="no-parts">Add a checkpoint at the playhead to jump back to it or loop from it.</p>
       <ol id="parts" class="rows"></ol>
     </section>
 
     <section class="tempo" aria-labelledby="h-tempo">
-      <div class="head"><h2 id="h-tempo">Tempo and metre</h2><button class="add-change">+ Change</button></div>
+      <div class="head">
+        <h2 id="h-tempo">Tempo and metre</h2>
+        <button class="icon snap" aria-label="Snap to beats" title="Snap to beats" aria-pressed="true"><svg aria-hidden="true"><use href="#i-snap"/></svg></button>
+        <button class="icon add-change" aria-label="Add tempo change at the playhead" title="Add tempo change at the playhead"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+      </div>
       <ol id="changes" class="rows"></ol>
     </section>
     </div>
@@ -104,7 +112,8 @@
   </div></div>
 
   <div id="tempo" class="pop" role="dialog" aria-label="Tempo and metre" tabindex="-1" hidden><div>
-    <h2 id="section-title"></h2>
+    <div class="head"><h2 id="section-title"></h2>
+      <button class="icon add-change single-only" aria-label="Add tempo change at the playhead" title="Add tempo change at the playhead"><svg aria-hidden="true"><use href="#i-plus"/></svg></button></div>
     <p id="follows">The tempo varies here, so the click follows the recording. Setting a BPM makes it constant.</p>
     <div class="field"><label for="bpm">BPM</label>
       <span><button id="half" aria-label="Halve BPM">÷2</button><input id="bpm" type="number" min="20" max="400" step="0.01" inputmode="decimal"><button id="double" aria-label="Double BPM">×2</button></span></div>
@@ -116,8 +125,7 @@
       <span><button data-shift="-1" aria-label="One beat earlier">− 1 beat</button><button data-shift="1" aria-label="One beat later">+ 1 beat</button></span></div>
     <button id="to-playhead" class="wide">Move to playhead</button>
     <hr>
-    <label class="field">Snap to beats <input id="snap" type="checkbox" checked></label>
-    <div class="actions"><button id="detect">Detect again</button><button class="add-change single-only">+ Change here</button></div>
+    <button id="detect" class="wide">Detect again</button>
   </div></div>
   <script type="module" src="/src/main.ts"></script>
 </body>

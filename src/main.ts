@@ -1,7 +1,7 @@
 import { Engine } from './engine.ts';
 import {
   addChange, describe, layOut, METRES, metre, moveStart, nearestIndex, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre,
-  shiftBeats,
+  shiftBeats, startBar,
   type TempoMap,
 } from './beats.ts';
 import { closePopover, openPopover, trigger } from './popover.ts';
@@ -213,7 +213,7 @@ async function detect(answered = false) {
     const { sections } = result;
     target.tempo = {
       sections: sections.length
-        ? sections.map(({ start, bpm, beatsPerBar, steady }) => ({ start, bpm, beatsPerBar, unit: 4, tracked: !steady }))
+        ? sections.map(({ start, pickup, bpm, beatsPerBar, steady }) => ({ start, pickup, bpm, beatsPerBar, unit: 4, tracked: !steady }))
         : [{ start: 0, bpm: 120, beatsPerBar: 4, unit: 4, tracked: false }],
       tracked: result.beats,
       edited: false,
@@ -345,8 +345,19 @@ function followSection(position: number) {
   renderRate();
 }
 
+/** Whether checkpoints, tempo changes and loop edges are placed on beats only. */
+let snapping = true;
+function toggleSnap() {
+  snapping = !snapping;
+  for (const b of document.querySelectorAll('.snap')) {
+    b.setAttribute('aria-pressed', String(snapping));
+    b.querySelector('use')!.setAttribute('href', snapping ? '#i-snap' : '#i-free');
+  }
+  status(snapping ? 'Snapping to the nearest beat.' : 'Placing exactly at the playhead, also between beats.');
+}
+
 const snap = (t: number) => {
-  const i = input('snap').checked ? nearestIndex(beats, t) : -1;
+  const i = snapping ? nearestIndex(beats, t) : -1;
   return i < 0 ? t : beats[i]!;
 };
 
@@ -410,7 +421,7 @@ const markAt = (position: number) => track!.checkpoints.findLastIndex((c) => c.t
 function addMark() {
   if (!track) return;
   const time = snap(engine.position);
-  const existing = track.checkpoints.find((c) => Math.abs(c.time - time) < MIN_LOOP);
+  const existing = track.checkpoints.find((c) => Math.abs(c.time - time) < 0.05);
   if (existing) { status(`${existing.name} is already here.`); return; }
   track.checkpoints.push({ id: `${Date.now()}`, name: `Part ${track.checkpoints.length + 1}`, time });
   track.checkpoints.sort((a, b) => a.time - b.time);
@@ -581,7 +592,7 @@ $('tap').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.repeat
 on('detect', () => {
   if (!track?.tempo?.edited || confirm('Detect again? This replaces the tempo and metre of this track, including your changes.')) void detect();
 });
-on('to-playhead', () => editTempo((m) => moveStart(m, selected, snap(engine.position))));
+on('to-playhead', () => editTempo((m) => startBar(m, selected, snap(engine.position))));
 on('earlier', () => editTempo((m) => nudge(m, selected, -0.01)));
 for (const b of document.querySelectorAll<HTMLElement>('[data-shift]')) b.onclick = () => shiftBar(selected, Number(b.dataset.shift));
 on('listen', async () => {
@@ -591,6 +602,7 @@ on('listen', async () => {
 on('later', () => editTempo((m) => nudge(m, selected, 0.01)));
 for (const b of document.querySelectorAll('.add-change')) b.addEventListener('click', addChangeHere);
 on('add-mark', addMark);
+for (const b of document.querySelectorAll<HTMLElement>('.snap')) b.onclick = toggleSnap;
 input('rate').oninput = () => setPercent(input('rate').valueAsNumber);
 input('target-bpm').onchange = () => {
   const bpm = songBpm(), wanted = input('target-bpm').valueAsNumber;
