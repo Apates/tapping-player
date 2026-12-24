@@ -32,3 +32,22 @@ test('scrolling moves the waveform as one rigid picture, without changing any ba
     }
   }
 });
+
+test('checkpoints are grabbed at the top to snap and at the bottom to move freely', () => {
+  (globalThis as any).devicePixelRatio = 1;
+  const box = { left: 0, top: 100, width: 400, bottom: 300 };
+  const canvas = { clientWidth: 400, getBoundingClientRect: () => box };
+  const a = { id: 'a', name: 'A', time: 10 }, b = { id: 'b', name: 'B', time: 10.2 };
+  const scene: Scene = { duration: 30, position: 10, peaks: new Float32Array(), beats: [], sections: [], accents: new Set(), loop: null, checkpoints: [a, b] };
+  const wave = new Waveform(canvas as any, true);
+  assert.deepEqual(wave.handleAt(scene, 203, 105), { mark: a, free: false });
+  assert.deepEqual(wave.handleAt(scene, 203, 295), { mark: a, free: true });
+  assert.equal(wave.handleAt(scene, 214, 105)?.mark, b);
+  assert.equal(wave.handleAt(scene, 200, 200), null);
+  assert.equal(wave.handleAt(scene, 150, 105), null);
+  // Labels of tempo changes sit below the handles.
+  const sections = [{}, {}] as Scene['sections'];
+  assert.equal(wave.handleAt({ ...scene, sections }, 200, 295), null);
+  assert.equal(wave.handleAt({ ...scene, sections }, 200, 275)?.free, true);
+  assert.equal(new Waveform(canvas as any, false).handleAt(scene, 200, 105), null);
+});

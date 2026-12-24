@@ -7,13 +7,15 @@ import {
 import { ENOUGH_TAPS, PAUSE, readable, Taps } from './tap.ts';
 import { closePopover, openPopover, trigger } from './popover.ts';
 import { computePeaks, Waveform, type DragMode, type Scene } from './waveform.ts';
-import { addTrack, deleteTrack, listTracks, loadAudio, saveTrack, type Track } from './store.ts';
+import { addTrack, deleteTrack, listTracks, loadAudio, saveTrack, type Checkpoint, type Track } from './store.ts';
 import { nextQuestion, type Question, type Topic } from './questions.ts';
 import type { AnalysisResult, Hints } from './analysis.worker.ts';
 
 const $ = <T extends HTMLElement = HTMLButtonElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => $<HTMLInputElement>(id);
 const MIN_LOOP = 0.2;
+/** Checkpoints closer together than this count as the same. */
+const MIN_PART = 0.05;
 
 const engine = new Engine();
 const detail = new Waveform($<HTMLCanvasElement>('detail'), true);
@@ -360,8 +362,8 @@ function toggleSnap() {
   status(snapping ? 'Snapping to the nearest beat.' : 'Placing exactly at the playhead, also between beats.');
 }
 
-const snap = (t: number) => {
-  const i = snapping ? nearestIndex(beats, t) : -1;
+const snap = (t: number, free = false) => {
+  const i = snapping && !free ? nearestIndex(beats, t) : -1;
   return i < 0 ? t : beats[i]!;
 };
 
@@ -441,7 +443,7 @@ const markAt = (position: number) => track!.checkpoints.findLastIndex((c) => c.t
 function addMark() {
   if (!track) return;
   const time = snap(engine.position);
-  const existing = track.checkpoints.find((c) => Math.abs(c.time - time) < 0.05);
+  const existing = track.checkpoints.find((c) => Math.abs(c.time - time) < MIN_PART);
   if (existing) { status(`${existing.name} is already here.`); return; }
   track.checkpoints.push({ id: `${Date.now()}`, name: `Part ${track.checkpoints.length + 1}`, time });
   track.checkpoints.sort((a, b) => a.time - b.time);
@@ -489,6 +491,22 @@ function renameMark(index: number) {
   field.focus();
 }
 
+/** Moves a checkpoint between its neighbours, along with a loop that starts or ends there. */
+function moveMark(mark: Checkpoint, time: number) {
+  const { checkpoints, loop } = track!;
+  const index = checkpoints.indexOf(mark);
+  if (index < 0) return;
+  const before = checkpoints[index - 1]?.time ?? -Infinity, after = checkpoints[index + 1]?.time ?? Infinity;
+  if (time - before < MIN_PART || after - time < MIN_PART) return;
+  if (loop) {
+    const moved = { start: loop.start === mark.time ? time : loop.start, end: loop.end === mark.time ? time : loop.end };
+    if (moved.end - moved.start < MIN_LOOP) return;
+    track!.loop = moved;
+  }
+  mark.time = time;
+  $('parts').children[index]!.querySelector('small')!.textContent = format(time);
+}
+
 function deleteMark(index: number) {
   const t = track!;
   const { checkpoints, loop, loopFrom } = t;
@@ -499,7 +517,8 @@ function deleteMark(index: number) {
   save();
   status(`${mark.name} deleted.`, false, () => {
     if (track !== t) return;
-    Object.assign(t, { checkpoints, loop, loopFrom });
+    // Others may have been dragged past its place meanwhile.
+    Object.assign(t, { checkpoints: checkpoints.toSorted((a, b) => a.time - b.time), loop, loopFrom });
     engine.setLoop(loop);
     renderMarks();
     save();
@@ -678,8 +697,16 @@ const scene = (): Scene => ({
 
 for (const wave of [detail, overview]) {
   let drag: { mode: DragMode; x: number; from: number } | null = null;
+  /** `offset` is where the checkpoint was grabbed, in seconds, so that it does not jump to the pointer. */
+  let held: { mark: Checkpoint; free: boolean; x: number; offset: number; moved: boolean } | null = null;
   wave.canvas.addEventListener('pointerdown', (e) => {
     const s = scene();
+    const handle = wave.handleAt(s, e.clientX, e.clientY);
+    if (handle) {
+      held = { ...handle, x: e.clientX, offset: wave.timeAt(s, e.clientX) - handle.mark.time, moved: false };
+      wave.canvas.setPointerCapture(e.pointerId);
+      return;
+    }
     const change = wave.changeAt(s, e.clientX, e.clientY);
     if (change > 0) {
       // Open on click: opening now would let the same tap land on the sheet.
@@ -692,16 +719,34 @@ for (const wave of [detail, overview]) {
     if (wave === overview && drag.mode === 'scrub') engine.seek(wave.timeAt(s, e.clientX));
   });
   wave.canvas.addEventListener('pointermove', (e) => {
-    if (!drag || !track) return;
+    if (!track) return;
     const s = scene();
+    if (held) {
+      held.moved ||= Math.abs(e.clientX - held.x) > 4;
+      if (held.moved) moveMark(held.mark, snap(Math.min(s.duration, Math.max(0, wave.timeAt(s, e.clientX) - held.offset)), held.free || e.shiftKey));
+      return;
+    }
+    if (!drag) {
+      const handle = wave.handleAt(s, e.clientX, e.clientY);
+      wave.canvas.style.cursor = handle ? 'ew-resize' : '';
+      wave.canvas.title = !handle ? '' : handle.free ? 'Drag to move freely' : 'Drag to move, hold Shift to move freely';
+      return;
+    }
     if (drag.mode !== 'scrub') {
-      const t = snap(Math.min(s.duration, Math.max(0, wave.timeAt(s, e.clientX))));
+      const t = snap(Math.min(s.duration, Math.max(0, wave.timeAt(s, e.clientX))), e.shiftKey);
       const loop = { ...track.loop!, [drag.mode]: t };
       if (loop.end - loop.start >= MIN_LOOP) track.loop = loop;
     } else if (wave === overview) engine.seek(wave.timeAt(s, e.clientX));
     else if (Math.abs(e.clientX - drag.x) > 4) engine.seek(drag.from - (e.clientX - drag.x) / wave.scale(s));
   });
   const finish = (e: PointerEvent) => {
+    if (held) {
+      const { mark, moved } = held;
+      held = null;
+      if (moved && track) { engine.setLoop(track.loop); renderMarks(); save(); }
+      else if (e.type === 'pointerup') engine.seek(mark.time);
+      return;
+    }
     if (!drag) return;
     if (drag.mode !== 'scrub' && track?.loop) { engine.setLoop(track.loop); save(); }
     else if (e.type === 'pointerup' && wave === detail && Math.abs(e.clientX - drag.x) <= 4) engine.seek(wave.timeAt(scene(), e.clientX));

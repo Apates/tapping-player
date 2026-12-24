@@ -30,7 +30,8 @@ export type DragMode = 'start' | 'end' | 'scrub';
 /** Peaks per bar and bar pitch (CSS pixels) of the scrolling view: about 83 pixels per second. */
 const DETAIL_PEAKS = 6, DETAIL_PITCH = 5;
 const LABELS = 20;
-
+/** Height of the areas at the top and bottom of the waveform where checkpoints can be grabbed. */
+const HANDLES = 28;
 
 /**
  * Height of bar `index`. Bars are tied to the recording, not the screen: a bar covers
@@ -69,6 +70,22 @@ export class Waveform {
     const ds = Math.abs(t - s.loop.start) * scale, de = Math.abs(t - s.loop.end) * scale;
     if (Math.min(ds, de) > (this.scrolling ? 22 : 12)) return 'scrub';
     return ds < de ? 'start' : 'end';
+  }
+
+  /** The checkpoint whose handle is at this point. The handle at the bottom moves it freely, without snapping. */
+  handleAt(s: Scene, clientX: number, clientY: number): { mark: Checkpoint; free: boolean } | null {
+    if (!this.scrolling) return null;
+    const box = this.canvas.getBoundingClientRect();
+    const bottom = box.bottom - (s.sections.length > 1 ? LABELS : 0);
+    const free = clientY >= bottom - HANDLES && clientY <= bottom;
+    if (!free && clientY > box.top + HANDLES) return null;
+    const time = this.timeAt(s, clientX);
+    let mark: Checkpoint | null = null, nearest = 18 / this.scale(s);
+    for (const c of s.checkpoints) {
+      const distance = Math.abs(c.time - time);
+      if (distance <= nearest) { mark = c; nearest = distance; }
+    }
+    return mark && { mark, free };
   }
 
   /** Index of the tempo change whose label is at this point, or -1. */
@@ -136,22 +153,28 @@ export class Waveform {
       for (const [t, end] of [[s.loop.start, false], [s.loop.end, true]] as const) {
         g.fillRect(x(t) - line / 2, top, line, h - top);
         if (scrolling) {
+          // At mid-height, clear of the checkpoint handles.
           const grip = px(14);
-          g.fillRect(end ? x(t) - grip : x(t), h - px(30), grip, px(30));
+          g.fillRect(end ? x(t) - grip : x(t), middle - px(15), grip, px(30));
         }
       }
     }
     g.font = `600 ${px(13)}px system-ui, sans-serif`;
     s.checkpoints.forEach((c, i) => {
       const cx = x(c.time);
-      const room = (s.checkpoints[i + 1] ? x(s.checkpoints[i + 1]!.time) : Infinity) - cx - px(12);
+      const room = (s.checkpoints[i + 1] ? x(s.checkpoints[i + 1]!.time) : Infinity) - cx - px(20);
       if (cx > w || cx + Math.min(room, px(300)) < 0) return;
       g.fillStyle = colors.mark!;
       g.fillRect(cx - line / 2, 0, line, h);
-      if (!scrolling || room < px(12)) return;
+      if (!scrolling) return;
+      g.fillRect(cx - px(6), px(3), px(12), px(12));
+      g.beginPath();
+      g.arc(cx, h - px(8), px(7), 0, 2 * Math.PI);
+      g.fill();
+      if (room < px(12)) return;
       let name = c.name;
       while (name.length > 1 && g.measureText(name).width > Math.min(room, px(280))) name = name.slice(0, -1);
-      g.fillText(name, cx + px(6), px(14));
+      g.fillText(name, cx + px(10), px(14));
     });
     g.fillStyle = colors.change!;
     s.sections.forEach((section, i) => {
