@@ -37,12 +37,12 @@ const handleHeight = (width: number) => Math.round(width * 1.2);
 /** What a handle moves: a checkpoint, or the tempo change with this index. */
 export interface Handle { target: Checkpoint | number; time: number; free: boolean }
 
-/** A square with a point at the bottom, which ends at `tip`. */
+/** A square with a point at `tip`, facing the line. A negative height makes it point up. */
 function drawHandle(g: CanvasRenderingContext2D, x: number, tip: number, width: number, height: number) {
-  const top = tip - height, half = width / 2, shoulder = tip - half;
+  const base = tip - height, half = width / 2, shoulder = tip - Math.sign(height) * half;
   g.beginPath();
-  g.moveTo(x - half, top);
-  g.lineTo(x + half, top);
+  g.moveTo(x - half, base);
+  g.lineTo(x + half, base);
   g.lineTo(x + half, shoulder);
   g.lineTo(x, tip);
   g.lineTo(x - half, shoulder);
@@ -139,12 +139,12 @@ export class Waveform {
     const top = scrolling ? px(LABELS) : 0;
     const line = px(2);
 
-    /** A line with its two handles; it ends where they do. */
+    /** A line between its two handles, which point at each other. */
     const handles = (cx: number, from: number, to: number) => {
       const wide = px(handleHeight(WIDE)), narrow = px(handleHeight(NARROW));
       g.fillRect(cx - line / 2, from + wide / 2, line, to - narrow / 2 - from - wide / 2);
       drawHandle(g, cx, from + wide, px(WIDE), wide);
-      drawHandle(g, cx, to, px(NARROW), narrow);
+      drawHandle(g, cx, to - narrow, px(NARROW), -narrow);
     };
 
     if (s.loop) {
