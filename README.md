@@ -10,7 +10,7 @@ Installable web app for practising with your own recordings: tempo without pitch
 
 Shortcuts: Space play/pause, ←/→ 5 s, L loop current part, M checkpoint, C click, 1-9 jump to checkpoint, -/+ speed.
 
-Checkpoints can be dragged in the waveform: the square handle at the top snaps to beats, the round one at the bottom moves freely. Holding Shift while dragging a checkpoint or loop edge also turns off snapping.
+Checkpoints and tempo changes can be dragged in the waveform: the wide handle at the top snaps to beats, the narrow one at the bottom moves freely. Holding Shift while dragging these or a loop edge also turns off snapping.
 
 ## Layout
 - `dsp/` Rust detection of tempo, beats, bar length and bar start, compiled to WASM and run in a worker

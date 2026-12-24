@@ -2,8 +2,8 @@
   "name": "Tapping Player", "short_name": "Tapping", "start_url": "./", "scope": "./",
   "display": "standalone", "background_color": "#15191d", "theme_color": "#15191d",
   "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    { "src": "penguin-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "penguin-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "penguin-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

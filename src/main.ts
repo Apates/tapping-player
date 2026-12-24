@@ -1,12 +1,12 @@
 import { Engine } from './engine.ts';
 import {
-  addChange, describe, firstBar, layOut, METRES, metre, moveStart, nearestIndex, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre,
+  addChange, describe, firstBar, gridFor, layOut, METRES, metre, moveStart, nearestIndex, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre,
   shiftBeats,
   type TempoMap,
 } from './beats.ts';
 import { ENOUGH_TAPS, PAUSE, readable, Taps } from './tap.ts';
 import { closePopover, openPopover, trigger } from './popover.ts';
-import { computePeaks, Waveform, type DragMode, type Scene } from './waveform.ts';
+import { computePeaks, Waveform, type DragMode, type Handle, type Scene } from './waveform.ts';
 import { addTrack, deleteTrack, listTracks, loadAudio, saveTrack, type Checkpoint, type Track } from './store.ts';
 import { nextQuestion, type Question, type Topic } from './questions.ts';
 import type { AnalysisResult, Hints } from './analysis.worker.ts';
@@ -316,6 +316,17 @@ function addChangeHere() {
   openTempo(index, sections > 1 ? undefined : $('open-beat'));
 }
 
+/** Shows a tempo change at another place while it is dragged. The click follows once it is dropped. */
+function moveChange(map: TempoMap, index: number, time: number): TempoMap {
+  const moved = moveStart(map, index, time);
+  // Next to a neighbour, or the end, it stays where it last fitted.
+  if (Math.abs(moved.sections[index]!.start - time) > 1e-6 || time > engine.duration - 0.25) return track!.tempo!;
+  track!.tempo = moved;
+  ({ times: beats, accents } = layOut(moved, engine.duration));
+  $('changes').children[index]!.querySelector('small')!.textContent = format(time);
+  return moved;
+}
+
 function renderTempo() {
   const map = track?.tempo;
   currentSection = -1;
@@ -362,9 +373,9 @@ function toggleSnap() {
   status(snapping ? 'Snapping to the nearest beat.' : 'Placing exactly at the playhead, also between beats.');
 }
 
-const snap = (t: number, free = false) => {
-  const i = snapping && !free ? nearestIndex(beats, t) : -1;
-  return i < 0 ? t : beats[i]!;
+const snap = (t: number, free = false, grid = beats) => {
+  const i = snapping && !free ? nearestIndex(grid, t) : -1;
+  return i < 0 ? t : grid[i]!;
 };
 
 const taps = new Taps();
@@ -697,21 +708,29 @@ const scene = (): Scene => ({
 
 for (const wave of [detail, overview]) {
   let drag: { mode: DragMode; x: number; from: number } | null = null;
-  /** `offset` is where the checkpoint was grabbed, in seconds, so that it does not jump to the pointer. */
-  let held: { mark: Checkpoint; free: boolean; x: number; offset: number; moved: boolean } | null = null;
+  /**
+   * `offset` is where the handle was grabbed, in seconds, so that it does not jump to the pointer.
+   * For a tempo change, `from` is the map before the drag, and `map` the one it last led to.
+   */
+  let held: Handle & { x: number; offset: number; moved: boolean; grid: number[] | undefined; from: TempoMap | null; map: TempoMap | null } | null = null;
+  /** Edits a tempo change. Opens on click: opening now would let the same tap land on the sheet. */
+  const openLabel = (change: number, x: number) => {
+    const at = new DOMRect(x, wave.canvas.getBoundingClientRect().bottom - 20, 0, 20);
+    wave.canvas.addEventListener('click', () => openTempo(change, at), { once: true });
+  };
   wave.canvas.addEventListener('pointerdown', (e) => {
     const s = scene();
     const handle = wave.handleAt(s, e.clientX, e.clientY);
     if (handle) {
-      held = { ...handle, x: e.clientX, offset: wave.timeAt(s, e.clientX) - handle.mark.time, moved: false };
+      const from = track?.tempo ?? null;
+      const grid = typeof handle.target === 'number' ? gridFor(from!, handle.target, s.duration) : undefined;
+      held = { ...handle, x: e.clientX, offset: wave.timeAt(s, e.clientX) - handle.time, moved: false, grid, from, map: from };
       wave.canvas.setPointerCapture(e.pointerId);
       return;
     }
     const change = wave.changeAt(s, e.clientX, e.clientY);
     if (change > 0) {
-      // Open on click: opening now would let the same tap land on the sheet.
-      const at = new DOMRect(e.clientX, wave.canvas.getBoundingClientRect().bottom - 20, 0, 20);
-      wave.canvas.addEventListener('click', () => openTempo(change, at), { once: true });
+      openLabel(change, e.clientX);
       return;
     }
     drag = { mode: wave.hit(s, e.clientX), x: e.clientX, from: s.position };
@@ -723,7 +742,11 @@ for (const wave of [detail, overview]) {
     const s = scene();
     if (held) {
       held.moved ||= Math.abs(e.clientX - held.x) > 4;
-      if (held.moved) moveMark(held.mark, snap(Math.min(s.duration, Math.max(0, wave.timeAt(s, e.clientX) - held.offset)), held.free || e.shiftKey));
+      if (!held.moved) return;
+      const t = snap(Math.min(s.duration, Math.max(0, wave.timeAt(s, e.clientX) - held.offset)), held.free || e.shiftKey, held.grid);
+      if (typeof held.target !== 'number') moveMark(held.target, t);
+      // Detection may have finished meanwhile, and replaced the tempo.
+      else if (track.tempo === held.map) held.map = moveChange(held.from!, held.target, t);
       return;
     }
     if (!drag) {
@@ -741,10 +764,13 @@ for (const wave of [detail, overview]) {
   });
   const finish = (e: PointerEvent) => {
     if (held) {
-      const { mark, moved } = held;
+      const { target, moved, from, map } = held;
       held = null;
-      if (moved && track) { engine.setLoop(track.loop); renderMarks(); save(); }
-      else if (e.type === 'pointerup') engine.seek(mark.time);
+      if (typeof target === 'number') {
+        if (moved) { if (map !== from && track?.tempo === map) editTempo((m) => m); }
+        else if (e.type === 'pointerup') openLabel(target, e.clientX);
+      } else if (moved && track) { engine.setLoop(track.loop); renderMarks(); save(); }
+      else if (e.type === 'pointerup') engine.seek(target.time);
       return;
     }
     if (!drag) return;

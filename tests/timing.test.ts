@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clicksBetween, positionAt, type Segment } from '../src/transport.ts';
-import { addChange, layOut, moveStart, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre, shiftBeats, type TempoMap } from '../src/beats.ts';
+import { addChange, gridFor, layOut, moveStart, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre, shiftBeats, type TempoMap } from '../src/beats.ts';
 
 const beats = Array.from({ length: 100 }, (_, i) => i * 0.5);
 const near = (a: number, b: number, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} != ${b}`);
@@ -132,4 +132,11 @@ test('shifting the bar follows tracked beats', () => {
   near(shiftBeats(live, 0, -1).sections[0]!.start, 0.4);
   near(shiftBeats(shiftBeats(live, 0, -1), 0, -1).sections[0]!.start, 1.7);
   assert.deepEqual(shiftBeats(live, 0, 1).tracked, tracked);
+});
+
+test('a moved tempo change snaps to the beats before it, or to those of the recording', () => {
+  const grid = gridFor(map, 1, 8);
+  near(grid.find((t) => t > 5.2)!, 5.6);
+  const recorded = { ...map, tracked: beats, sections: [map.sections[0]!, { ...map.sections[1]!, start: 5, tracked: true }] };
+  assert.ok(gridFor(recorded, 1, 8).includes(6.5));
 });

@@ -30,8 +30,24 @@ export type DragMode = 'start' | 'end' | 'scrub';
 /** Peaks per bar and bar pitch (CSS pixels) of the scrolling view: about 83 pixels per second. */
 const DETAIL_PEAKS = 6, DETAIL_PITCH = 5;
 const LABELS = 20;
-/** Height of the areas at the top and bottom of the waveform where checkpoints can be grabbed. */
-const HANDLES = 28;
+/** Widths of the handles at the top, which snap, and at the bottom, which do not. */
+const WIDE = 14, NARROW = 10;
+const handleHeight = (width: number) => Math.round(width * 1.2);
+
+/** What a handle moves: a checkpoint, or the tempo change with this index. */
+export interface Handle { target: Checkpoint | number; time: number; free: boolean }
+
+/** A square with a point at the bottom, which ends at `tip`. */
+function drawHandle(g: CanvasRenderingContext2D, x: number, tip: number, width: number, height: number) {
+  const top = tip - height, half = width / 2, shoulder = tip - half;
+  g.beginPath();
+  g.moveTo(x - half, top);
+  g.lineTo(x + half, top);
+  g.lineTo(x + half, shoulder);
+  g.lineTo(x, tip);
+  g.lineTo(x - half, shoulder);
+  g.fill();
+}
 
 /**
  * Height of bar `index`. Bars are tied to the recording, not the screen: a bar covers
@@ -72,20 +88,24 @@ export class Waveform {
     return ds < de ? 'start' : 'end';
   }
 
-  /** The checkpoint whose handle is at this point. The handle at the bottom moves it freely, without snapping. */
-  handleAt(s: Scene, clientX: number, clientY: number): { mark: Checkpoint; free: boolean } | null {
+  /** The handle closest to this point. Those at the bottom move freely, without snapping. */
+  handleAt(s: Scene, clientX: number, clientY: number): Handle | null {
     if (!this.scrolling) return null;
     const box = this.canvas.getBoundingClientRect();
-    const bottom = box.bottom - (s.sections.length > 1 ? LABELS : 0);
-    const free = clientY >= bottom - HANDLES && clientY <= bottom;
-    if (!free && clientY > box.top + HANDLES) return null;
-    const time = this.timeAt(s, clientX);
-    let mark: Checkpoint | null = null, nearest = 18 / this.scale(s);
-    for (const c of s.checkpoints) {
-      const distance = Math.abs(c.time - time);
-      if (distance <= nearest) { mark = c; nearest = distance; }
-    }
-    return mark && { mark, free };
+    const px = clientX - box.left, py = clientY - box.top, scale = this.scale(s);
+    const labels = s.sections.length > 1 ? LABELS : 0;
+    let best: Handle | null = null, nearest = Infinity;
+    const consider = (target: Handle['target'], time: number, from: number, to: number) => {
+      const dx = Math.abs(box.width / 2 + (time - s.position) * scale - px);
+      if (dx > 18) return;
+      for (const [y, free] of [[from + handleHeight(WIDE) / 2, false], [to - handleHeight(NARROW) / 2, true]] as const) {
+        const distance = Math.hypot(dx, y - py);
+        if (Math.abs(y - py) <= 18 && distance < nearest) { best = { target, time, free }; nearest = distance; }
+      }
+    };
+    for (const c of s.checkpoints) consider(c, c.time, 0, box.height - labels);
+    s.sections.forEach((c, i) => { if (i) consider(i, c.start, LABELS, box.height); });
+    return best;
   }
 
   /** Index of the tempo change whose label is at this point, or -1. */
@@ -118,6 +138,14 @@ export class Waveform {
     const head = x(s.position);
     const top = scrolling ? px(LABELS) : 0;
     const line = px(2);
+
+    /** A line with its two handles; it ends where they do. */
+    const handles = (cx: number, from: number, to: number) => {
+      const wide = px(handleHeight(WIDE)), narrow = px(handleHeight(NARROW));
+      g.fillRect(cx - line / 2, from + wide / 2, line, to - narrow / 2 - from - wide / 2);
+      drawHandle(g, cx, from + wide, px(WIDE), wide);
+      drawHandle(g, cx, to, px(NARROW), narrow);
+    };
 
     if (s.loop) {
       g.globalAlpha = 0.24;
@@ -165,12 +193,8 @@ export class Waveform {
       const room = (s.checkpoints[i + 1] ? x(s.checkpoints[i + 1]!.time) : Infinity) - cx - px(20);
       if (cx > w || cx + Math.min(room, px(300)) < 0) return;
       g.fillStyle = colors.mark!;
-      g.fillRect(cx - line / 2, 0, line, h);
-      if (!scrolling) return;
-      g.fillRect(cx - px(6), px(3), px(12), px(12));
-      g.beginPath();
-      g.arc(cx, h - px(8), px(7), 0, 2 * Math.PI);
-      g.fill();
+      if (!scrolling) { g.fillRect(cx - line / 2, 0, line, h); return; }
+      handles(cx, 0, h);
       if (room < px(12)) return;
       let name = c.name;
       while (name.length > 1 && g.measureText(name).width > Math.min(room, px(280))) name = name.slice(0, -1);
@@ -180,14 +204,14 @@ export class Waveform {
     s.sections.forEach((section, i) => {
       const cx = x(section.start);
       if (!i || cx > w || cx < -px(200)) return;
-      g.fillRect(cx - line / 2, top, line, full - top);
-      if (!scrolling) return;
+      if (!scrolling) { g.fillRect(cx - line / 2, top, line, full - top); return; }
+      handles(cx, top, full);
       const next = s.sections[i + 1];
       g.save();
       g.beginPath();
       g.rect(cx, h, next ? x(next.start) - cx - px(6) : w, full - h);
       g.clip();
-      g.fillText(describe(section), cx + px(6), full - px(5));
+      g.fillText(describe(section), cx + px(10), full - px(5));
       g.restore();
     });
     g.fillStyle = colors.text!;

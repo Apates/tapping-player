@@ -10,7 +10,7 @@ function offline(): Plugin {
     apply: 'build',
     generateBundle(_, bundle) {
       const files = Object.keys(bundle).filter((f) => f !== 'index.html');
-      files.push('manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png');
+      files.push('manifest.webmanifest', 'penguin-180.png', 'penguin-192.png', 'penguin-512.png', 'penguin-maskable-512.png');
       const html = bundle['index.html'];
       const page = html?.type === 'asset' ? String(html.source) : '';
       version = createHash('sha256').update(page + files.join()).digest('hex').slice(0, 12);

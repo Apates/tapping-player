@@ -120,6 +120,13 @@ export function moveStart(map: TempoMap, index: number, start: number): TempoMap
   return replace(map, index, { start: Math.min(high, Math.max(low, start)) });
 }
 
+/**
+ * Beats a section's start can snap to while it is moved. With a constant tempo, its own beats
+ * would move along, so these are the beats of the section before it, as if that one carried on.
+ */
+export const gridFor = (map: TempoMap, index: number, duration: number) =>
+  layOut(map.sections[index]!.tracked ? map : removeChange(map, index), duration).times;
+
 /** Shifts a section's beats slightly, to line the click up with the music. */
 export function nudge(map: TempoMap, index: number, seconds: number): TempoMap {
   const s = map.sections[index]!;
