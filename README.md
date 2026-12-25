@@ -20,19 +20,27 @@ Phones may lack the memory to separate. "Export current track" in the track list
 ## Lyrics
 The lyrics tab writes down what is sung and follows along; tapping a line jumps to it. Detection uses Whisper (about 250 MB, downloaded from Hugging Face on first use and kept) and works best on a separated track. Expect mistakes: on a minute each of two songs, 16% and 32% of the words were wrong, and singing that is hard to understand comes out far worse. The pen corrects a line, and emptying it removes it.
 
+## Chords
+The chords tab writes down the chords and the key, and shows them below the waveform. The network (about 10 MB) is downloaded from Hugging Face on first use and kept. Chords only change on beats, so correct the tempo first if it is wrong. The pen corrects a chord, emptying it removes it, and choosing another key renames the notes. The slider chooses between fewer and more chords without listening again, and leaves corrected chords alone; after the tempo is changed, detect again to use it.
+
+Measured on 24 solo guitar recordings of [GuitarSet](https://zenodo.org/records/3371780), compared with their chord sheets: 86% of the time the root was right, 82% also major or minor, and the key was right for all of them. Sevenths are far less reliable. Whole bands have not been measured, and are probably harder.
+
 ## Layout
-- `dsp/` Rust detection of tempo, beats, bar length and bar start, compiled to WASM and run in a worker
+- `dsp/` Rust detection of tempo, beats, bar length and bar start, and in `dsp/src/cqt.rs` the spectrogram for the chord network, compiled to WASM and run in workers
 - `src/transport.ts` maps the audio clock to track position; clicks and display both use it
 - `src/popover.ts` windows that open from buttons; `src/motion.ts` movement that CSS cannot do alone
 - `src/engine.ts` playback and click scheduling
 - `src/demucs.ts` spectrograms and segments around the separation network, `src/separate.worker.ts` running it, `src/ogg.ts` and `src/encode.worker.ts` saving the result
 - `src/stems.worklet.js` mixes stems inside the stretcher's worklet; `src/stems.ts` everything else about them; `src/practice.ts` export file
 - `src/lyrics.ts` finding sung passages and arranging words in lines, `src/lyrics.worker.ts` running the speech model
+- `src/chords.ts` choosing chords from what the network hears, names, keys and scales; `src/chords.worker.ts` running it; `src/download.ts` keeping networks
 - `src/beats.ts` tempo map (sections with their own tempo and metre) and its editing; `src/questions.ts` what to ask when detection is unsure; `src/store.ts` IndexedDB; `src/waveform.ts` drawing
 
 ## Credits
 Time stretching by [Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) (MIT).
 
 Stem separation by [Demucs](https://github.com/facebookresearch/demucs) (code: MIT), using [this ONNX conversion](https://huggingface.co/webnn/stem-separator), run by [ONNX Runtime](https://onnxruntime.ai) (MIT). The licence of the trained weights is [not clearly stated](https://huggingface.co/adefossez/HTDemucs/discussions/1) and may exclude commercial use; they are not part of this repository.
+
+Chord detection by [a network of Junyan Jiang et al.](https://github.com/music-x-lab/ISMIR2019-Large-Vocabulary-Chord-Recognition) (MIT), using [this ONNX conversion](https://huggingface.co/d0d0d9/prisjam-models); its spectrogram follows [librosa](https://librosa.org) (ISC).
 
 Lyrics detection by [Whisper](https://github.com/openai/whisper) (MIT), using [this ONNX conversion](https://huggingface.co/onnx-community/whisper-small_timestamped), run by [Transformers.js](https://github.com/huggingface/transformers.js) (Apache 2.0).

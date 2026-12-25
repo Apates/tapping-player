@@ -42,6 +42,8 @@ Practice playback decodes the whole song into memory, about 23 MB per minute, an
 ## 2. Key, chords and scales
 
 ### Chords (M to L)
+**Done on 25 December 2026:** lane, tab with editing, key and its scale. On 24 solo guitar recordings, 86% of the roots and all keys were right. Still open: whole bands, whether leaving out drums and vocals helps, key changes, chords above the lyrics. The notes below are from before.
+
 - **Model:** [this ONNX conversion](https://huggingface.co/d0d0d9/prisjam-models) of a large-vocabulary recogniser (Jiang et al., ISMIR 2019). It is 9 MB, knows sevenths, suspended chords and inversions, and its page states MIT for code and weights. It should run on the processor with the runtime the app already ships (*to test*).
 - **Main work:** the audio has to be prepared exactly as in training. For a similar model, [a slightly different transform already cost about 1% of the results](https://huggingface.co/musetric/chordmini-onnx).
 - **Our advantage:** beats are known, so chords can be snapped to beats and bars, which removes much flicker. Leaving out drums and vocals, using the stems, may help too (*to test*).

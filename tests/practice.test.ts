@@ -33,3 +33,23 @@ test('other archives are refused', async () => {
   assert.throws(() => unpack(other), /not a practice file/);
   assert.throws(() => unpack(other.slice(0, 40)), /incomplete/);
 });
+
+test('chords and key are carried along, nonsense is not', () => {
+  const read = async (extra: object) => unpack(await pack({ ...{ id: 'x', name: 'Song', added: 1, tempo: null, checkpoints: [], loop: null, loopFrom: null, rate: 1 }, ...extra } as Track, new ArrayBuffer(4), []).arrayBuffer()).settings;
+  return (async () => {
+    const chords = [{ start: 0, name: '' }, { start: 2, name: 'F#m7/A' }], key = { root: 6, minor: true };
+    const good = await read({ chords, key });
+    assert.deepEqual([good.chords, good.key], [chords, key]);
+    const bad = await read({ chords: [{ start: 0, name: 'nonsense' }], key: { root: 12, minor: false } });
+    assert.ok(!('chords' in bad) && !('key' in bad));
+  })();
+});
+
+test('what chords are chosen from is carried along, unless it is damaged', async () => {
+  const track = { id: 'x', name: 'Song', added: 1, tempo: null, checkpoints: [], loop: null, loopFrom: null, rate: 1, fixed: [{ start: 1, end: 2, name: 'Am' }], chordLevel: 3 } as Track;
+  const read = async (times: number[], length: number) => unpack(await pack(track, new ArrayBuffer(4), [], { times, sums: new Float32Array(length).fill(-1.5) }).arrayBuffer());
+  const good = await read([0, 0.5], 200);
+  assert.deepEqual([good.heard!.times, good.heard!.sums.length, good.heard!.sums[199]], [[0, 0.5], 200, -1.5]);
+  assert.deepEqual([good.settings.fixed, good.settings.chordLevel], [track.fixed, 3]);
+  assert.equal((await read([0, 0.5], 150)).heard, null);
+});

@@ -1,4 +1,5 @@
 import { separate, STEMS } from './demucs.ts';
+import { download } from './download.ts';
 import type { EncodeInput, EncodeOutput } from './encode.worker.ts';
 import gpuModule from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs?url&no-inline';
 import gpuWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url';
@@ -13,40 +14,6 @@ export type SeparationMessage =
 
 const send = (message: SeparationMessage, transfer: Transferable[] = []) => self.postMessage(message, { transfer });
 
-/** Not named like the app's own caches, which are deleted with each release. */
-const CACHE = 'stem-model';
-
-/** Downloads the network once and keeps it. */
-async function download(base: string, names: string[]) {
-  const cache = await caches.open(CACHE).catch(() => null);
-  const wanted = names.map((n) => base + n);
-  // An earlier version of the network would only take up space.
-  for (const old of await cache?.keys() ?? []) if (!wanted.includes(old.url)) await cache!.delete(old);
-  const files: Uint8Array[] = [];
-  for (const [i, url] of wanted.entries()) {
-    const kept = await cache?.match(url);
-    if (kept) { files.push(new Uint8Array(await kept.arrayBuffer())); continue; }
-    const response = await fetch(url);
-    if (!response.ok || !response.body) throw new Error(`The download failed (${response.status}).`);
-    const total = Number(response.headers.get('content-length'));
-    const parts: Uint8Array<ArrayBuffer>[] = [];
-    let size = 0;
-    for (const reader = response.body.getReader(); ;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      parts.push(value);
-      size += value.length;
-      // The last file is by far the largest.
-      if (total && i === wanted.length - 1) send({ stage: 'download', done: Math.min(1, size / total) });
-    }
-    const blob = new Blob(parts);
-    // Without room to keep it, it is downloaded again next time.
-    await cache?.put(url, new Response(blob)).catch(() => {});
-    files.push(new Uint8Array(await blob.arrayBuffer()));
-  }
-  return files;
-}
-
 /** Whether two results are the same but for rounding. */
 function agree(a: Float32Array, b: Float32Array) {
   let difference = 0, power = 0;
@@ -59,7 +26,7 @@ self.onmessage = async ({ data }: MessageEvent<SeparationInput>) => {
   let computing = false, saveError: Error | null = null;
   try {
     send({ stage: 'download', done: 0 });
-    const [graph, weights] = await download(data.model, ['htdemucs_fwd.onnx', 'htdemucs_fwd.onnx.data']);
+    const [graph, weights] = await download('stem-model', ['htdemucs_fwd.onnx', 'htdemucs_fwd.onnx.data'].map((n) => data.model + n), (done) => send({ stage: 'download', done }));
     send({ stage: 'separate', done: 0 });
     computing = data.gpu;
     const ort = data.gpu ? await import('onnxruntime-web/webgpu') : await import('onnxruntime-web/wasm');

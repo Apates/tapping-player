@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { defineConfig, type Plugin } from 'vite';
 
 /**
- * Lists the build's files for offline use (stem separation and lyrics detection are large and rarely used, so they are only kept once used)
+ * Lists the build's files for offline use (stem separation, lyrics and chord detection are large and rarely used, so they are only kept once used)
  * and stamps the service worker with a version.
  */
 function offline(): Plugin {
@@ -12,7 +12,7 @@ function offline(): Plugin {
     name: 'offline',
     apply: 'build',
     generateBundle(_, bundle) {
-      const files = Object.keys(bundle).filter((f) => f !== 'index.html' && !/\/(ort|separate\.worker|encode\.worker|lyrics\.worker|transformers)/.test(f));
+      const files = Object.keys(bundle).filter((f) => f !== 'index.html' && !/\/(ort|separate\.worker|encode\.worker|lyrics\.worker|chords\.worker|transformers)/.test(f));
       files.push('manifest.webmanifest', 'penguin-180.png', 'penguin-192.png', 'penguin-512.png', 'penguin-maskable-512.png');
       const html = bundle['index.html'];
       const page = html?.type === 'asset' ? String(html.source) : '';

@@ -56,14 +56,16 @@
     <section class="parts">
       <div class="head">
         <div class="tabs" role="tablist">
-          <button id="tab-parts" role="tab" aria-controls="parts-panel" aria-selected="true">Checkpoints</button>
-          <button id="tab-lyrics" role="tab" aria-controls="lyrics-panel" aria-selected="false">Lyrics</button>
+          <button id="tab-parts" role="tab" aria-controls="parts-panel" aria-selected="true"><span class="long">Checkpoints</span><span class="short">Parts</span></button>
           <button id="tab-changes" role="tab" aria-controls="changes-panel" aria-selected="false">Tempo</button>
+          <button id="tab-lyrics" role="tab" aria-controls="lyrics-panel" aria-selected="false">Lyrics</button>
+          <button id="tab-chords" role="tab" aria-controls="chords-panel" aria-selected="false">Chords</button>
         </div>
         <button id="redo-lyrics" class="icon" aria-label="Detect lyrics again" title="Detect lyrics again" hidden><svg aria-hidden="true"><use href="#i-reset"/></svg></button>
         <button id="add-line" class="icon" aria-label="Add a line at the playhead" title="Add a line at the playhead" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
         <button id="snap" class="icon" aria-label="Snap to beats" title="Snap to beats" aria-pressed="true"><svg aria-hidden="true"><use href="#i-snap"/></svg></button>
         <button id="add-mark" class="icon" aria-label="Add checkpoint at the playhead" title="Add checkpoint at the playhead"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button id="add-chord" class="icon" aria-label="Add a chord at the playhead" title="Add a chord at the playhead" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
         <button id="add-change" class="icon" aria-label="Add tempo change at the playhead" title="Add tempo change at the playhead" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
       </div>
       <div id="parts-panel" class="panel" role="tabpanel" aria-labelledby="tab-parts">
@@ -81,6 +83,24 @@
         <button id="cancel-lyrics" class="wide">Cancel</button>
       </div>
       <ol id="lyrics" class="rows"></ol>
+      </div>
+      <div id="chords-panel" class="panel" role="tabpanel" aria-labelledby="tab-chords" hidden>
+      <div id="no-chords" class="offer">
+        <p>Find the chords and the key. The first time, about 10 MB are downloaded. Your recording stays on this device.</p>
+        <button id="detect-chords" class="primary wide">Detect chords</button>
+      </div>
+      <div id="recognising" class="offer" hidden>
+        <p id="recognising-text"></p>
+        <progress id="recognising-bar" max="1"></progress>
+        <button id="cancel-chords" class="wide">Cancel</button>
+      </div>
+      <div id="harmony" hidden>
+        <div class="now"><output id="chord-now"></output><small>next</small><output id="chord-next"></output></div>
+        <div class="key"><select id="key" aria-label="Key"></select><small id="scale"></small><button id="redo-chords" class="icon" aria-label="Detect chords again" title="Detect chords again"><svg aria-hidden="true"><use href="#i-reset"/></svg></button></div>
+        <div id="amount"><small>Fewer</small><input id="chord-level" type="range" min="0" max="4" step="1" aria-label="How many chord changes to show"><small>More chords</small></div>
+        <small id="outdated">The tempo was changed since. Detect again to choose between fewer and more chords.</small>
+      </div>
+      <ol id="chords" class="rows"></ol>
       </div>
       <div id="changes-panel" class="panel" role="tabpanel" aria-labelledby="tab-changes" hidden>
       <ol id="changes" class="rows"></ol>

@@ -1,6 +1,7 @@
 /** Practice files carry a track with its stems and settings to another device. They are plain, uncompressed ZIP archives. */
 import type { Track } from './store.ts';
 import type { LyricLine } from './lyrics.ts';
+import { clean, LEVELS, ROW, type Chord, type Fixed, type Heard, type Key } from './chords.ts';
 import { MAX_STEMS, type Stem } from './stems.ts';
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
@@ -67,12 +68,13 @@ export function unzip(buffer: ArrayBuffer): Map<string, ArrayBuffer> {
 
 export const isZip = (data: ArrayBuffer) => data.byteLength > 22 && new DataView(data).getUint32(0, true) === 0x04034b50;
 
-export function pack(track: Track, audio: ArrayBuffer, stems: ArrayBuffer[]): Blob {
+export function pack(track: Track, audio: ArrayBuffer, stems: ArrayBuffer[], heard: Heard | null = null): Blob {
   const { id: _, added: __, ...settings } = track;
   return zip([
-    { name: 'track.json', data: new TextEncoder().encode(JSON.stringify({ practiceFile: 1, ...settings }, null, 1)) },
+    { name: 'track.json', data: new TextEncoder().encode(JSON.stringify({ practiceFile: 1, ...settings, ...(heard && { heardTimes: heard.times }) }, null, 1)) },
     { name: 'original', data: new Uint8Array(audio) },
     ...stems.map((data, i) => ({ name: `stem-${i + 1}`, data: new Uint8Array(data) })),
+    ...(heard ? [{ name: 'heard', data: new Uint8Array(heard.sums.buffer, heard.sums.byteOffset, heard.sums.byteLength) }] : []),
   ]);
 }
 
@@ -81,7 +83,7 @@ const number = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 const list = <T>(v: unknown, fits: (x: Record<string, unknown>) => boolean) => (Array.isArray(v) && v.every((x) => record(x) && fits(x)) ? v as T[] : null);
 
 /** Reads a practice file. Settings that make no sense are left out, as they would break the track for good. */
-export function unpack(buffer: ArrayBuffer): { settings: Omit<Track, 'id' | 'added'>; audio: ArrayBuffer; stems: ArrayBuffer[] } {
+export function unpack(buffer: ArrayBuffer): { settings: Omit<Track, 'id' | 'added'>; audio: ArrayBuffer; stems: ArrayBuffer[]; heard: Heard | null } {
   const files = unzip(buffer);
   const json = files.get('track.json'), audio = files.get('original');
   const raw: unknown = json && JSON.parse(new TextDecoder().decode(json));
@@ -93,6 +95,13 @@ export function unpack(buffer: ArrayBuffer): { settings: Omit<Track, 'id' | 'add
   const goodLoop = record(loop) && number(loop.start) && number(loop.end) && loop.end > loop.start && checkpoints.some((c) => c.id === loopFrom);
   const stems = list<Stem>(raw.stems, (s) => typeof s.name === 'string' && number(s.volume) && s.volume >= 0 && s.volume <= 1) ?? [];
   const lyrics = list<LyricLine>(raw.lyrics, (l) => typeof l.text === 'string' && number(l.start) && number(l.end))?.map(({ start, end, text }) => ({ start, end, text }));
+  const chordName = (name: unknown) => name === '' || (typeof name === 'string' && clean(name) === name);
+  const chords = list<Chord>(raw.chords, (c) => number(c.start) && chordName(c.name))?.map(({ start, name }) => ({ start, name }));
+  const fixed = list<Fixed>(raw.fixed, (f) => number(f.start) && number(f.end) && f.end > f.start && chordName(f.name))?.map(({ start, end, name }) => ({ start, end, name }));
+  const { key, chordLevel, heardTimes } = raw, sums = files.get('heard');
+  const goodHeard = !!sums && Array.isArray(heardTimes) && heardTimes.length > 0 && heardTimes.every(number) && sums.byteLength === heardTimes.length * ROW * 4
+    && new Float32Array(sums).every(Number.isFinite);
+  const goodKey = record(key) && Number.isInteger(key.root) && (key.root as number) >= 0 && (key.root as number) < 12;
   const sounds = stems.map((_, i) => files.get(`stem-${i + 1}`));
   const complete = stems.length > 0 && stems.length <= MAX_STEMS && sounds.every((s) => !!s);
   return {
@@ -104,9 +113,14 @@ export function unpack(buffer: ArrayBuffer): { settings: Omit<Track, 'id' | 'add
       loopFrom: goodLoop ? loopFrom as string : null,
       rate: number(raw.rate) && raw.rate >= 0.3 && raw.rate <= 1.5 ? raw.rate : 1,
       ...(lyrics?.length && { lyrics: lyrics.sort((a, b) => a.start - b.start) }),
+      ...(chords?.length && { chords: chords.sort((a, b) => a.start - b.start) }),
+      ...(goodKey && { key: { root: key.root as number, minor: !!key.minor } satisfies Key }),
+      ...(fixed?.length && { fixed: fixed.sort((a, b) => a.start - b.start) }),
+      ...(number(chordLevel) && LEVELS[chordLevel] && { chordLevel }),
       ...(complete && { stems: stems.map(({ name, volume, muted, solo }) => ({ name, volume, muted: !!muted, solo: !!solo })) }),
     },
     audio,
     stems: complete ? sounds as ArrayBuffer[] : [],
+    heard: goodHeard ? { times: heardTimes as number[], sums: new Float32Array(sums) } : null,
   };
 }

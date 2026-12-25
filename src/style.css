@@ -77,12 +77,13 @@ canvas { display: block; width: 100%; touch-action: none; cursor: pointer; }
 #player > .lists { flex: 1 0 0; display: flex; flex-direction: column; margin-top: 10px; overflow-x: clip; }
 .parts { flex: 1 0 144px; display: flex; flex-direction: column; min-height: 0; }
 .head .icon { flex: none; width: 44px; min-height: 44px; padding: 0; }
-#snap, #snap[aria-pressed=true], #add-line, #add-mark, #add-change { color: var(--text); }
-#no-parts, #lyrics-panel p { color: var(--muted); }
+#snap, #snap[aria-pressed=true], #add-line, #add-chord, #add-mark, #add-change { color: var(--text); }
+#no-parts, #lyrics-panel p, #chords-panel p { color: var(--muted); }
 .tabs { position: relative; flex: 1; align-self: stretch; display: flex; gap: 20px; }
 .tabs button { flex: none; min-height: 48px; padding: 0; color: var(--muted); font-size: 1.05rem; font-weight: 600; }
 .tabs button:is(:hover, :active) { background: none; color: var(--text); }
 .tabs [aria-selected=true] { color: var(--text); }
+.tabs .short { display: none; }
 /* A line one pixel wide, stretched to the open tab and lying on the border below. */
 .tabs::after { content: ''; position: absolute; left: 0; bottom: -1px; width: 1px; height: 2px; background: var(--accent); transform-origin: 0 0; transform: translateX(var(--at, 0)) scaleX(var(--size, 0)); }
 .switched .tabs::after { transition: transform var(--smooth); }
@@ -90,23 +91,37 @@ canvas { display: block; width: 100%; touch-action: none; cursor: pointer; }
 .panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; padding-top: 8px; }
 .switched .panel { animation: slide var(--smooth); }
 .panel > div, .panel > p { padding-top: 4px; }
-#no-lyrics, #listening, #no-stems, #separating { animation: appear .2s ease-out; }
+#no-lyrics, #listening, .offer, #no-stems, #separating { animation: appear .2s ease-out; }
 @keyframes appear { from { opacity: 0; } }
 @keyframes slide { from { opacity: 0; transform: translateX(calc(var(--side) * 16px)); } }
-#no-lyrics, #listening { max-width: 420px; }
+#no-lyrics, #listening, .offer { max-width: 420px; }
 /* Unlike the lists, these cannot scroll on their own. */
-.parts:has(#lyrics-panel:not([hidden]) > div:not([hidden])), #lyrics-panel:has(> div:not([hidden])) { flex: none; }
+.parts:has(#lyrics-panel:not([hidden]) > div:not([hidden]), #chords-panel:not([hidden]) > .offer:not([hidden])), #lyrics-panel:has(> div:not([hidden])), #chords-panel:has(> .offer:not([hidden])) { flex: none; }
 #no-lyrics .start { display: flex; gap: 8px; margin-top: 10px; }
 #no-lyrics .start > * { flex: 1; }
 #no-lyrics select { min-width: 0; padding: 0 10px; }
-#listening .wide { margin-top: 10px; }
-#listening progress { width: 100%; margin-top: 8px; accent-color: var(--accent); }
+:is(#listening, .offer) .wide { margin-top: 10px; }
+:is(#listening, .offer) progress { width: 100%; margin-top: 8px; accent-color: var(--accent); }
+/* The chord being played is read from a distance. */
+#harmony { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; padding: 0 0 8px 12px; }
+.now { display: flex; align-items: baseline; gap: 10px; min-height: 46px; }
+#chord-now { min-width: 2.2em; font-size: 2rem; font-weight: 700; color: var(--accent); }
+#chord-next { font-size: 1.3rem; font-weight: 600; }
+.key { display: flex; align-items: center; gap: 12px; }
+#amount { flex: 1 1 260px; display: flex; align-items: center; gap: 12px; }
+#amount input { flex: 1; min-width: 0; }
+#scale { word-spacing: .3em; }
+.key .icon { width: 44px; margin-left: -6px; padding: 0; }
+.key .icon svg { width: 21px; height: 21px; }
+/* Leaves room for some rows below. */
+.parts:has(#harmony:not([hidden])):has(#chords-panel:not([hidden])) { flex-basis: 294px; }
+.key select { min-height: 44px; padding: 0 10px; }
 /* Lyrics may take several rows, and are read from a distance. */
 #lyrics .jump { flex: 0 1 auto; align-items: baseline; padding-block: 9px; text-align: left; white-space: normal; user-select: none; }
 #lyrics .jump span { font-size: 1.1rem; overflow-wrap: anywhere; }
 #lyrics [aria-current] .jump span { color: var(--accent); font-weight: 600; }
 .rows { list-style: none; margin: 0; padding: 0; }
-#parts, #lyrics, #changes { flex: 1 1 0; min-height: 0; position: relative; overflow-y: auto; overscroll-behavior: contain; }
+#parts, #lyrics, #chords, #changes { flex: 1 1 0; min-height: 0; position: relative; overflow-y: auto; overscroll-behavior: contain; }
 .rows li { display: flex; border-radius: 10px; transition: background-color var(--smooth); }
 .jump span { transition: color var(--smooth); }
 .rows li + li { box-shadow: 0 -1px var(--panel); }
@@ -122,7 +137,7 @@ canvas { display: block; width: 100%; touch-action: none; cursor: pointer; }
 .jump small { min-width: 48px; text-align: left; font-variant-numeric: tabular-nums; }
 .jump span { overflow: hidden; text-overflow: ellipsis; }
 .rows [aria-current] { background: var(--panel); }
-:is(#parts, #changes) [aria-current] .jump { color: var(--accent); font-weight: 600; }
+:is(#parts, #chords, #changes) [aria-current] .jump { color: var(--accent); font-weight: 600; }
 /* What is switched on lights up, with a dot for those who cannot tell the colours apart. */
 .icon[aria-pressed=true], footer .icon[aria-pressed=true] { color: var(--accent); }
 #click-on, .loop { position: relative; }
@@ -244,6 +259,9 @@ body:has(.pop.above:not([hidden])) #toast { top: calc(8px + env(safe-area-inset-
 @media (max-width: 599px) {
   .tabs { gap: 16px; }
   .tabs button { font-size: .98rem; }
+  /* Four tabs and their buttons would not fit otherwise. */
+  .tabs .long { display: none; }
+  .tabs .short { display: inline; }
   .parts .head { gap: 2px; }
   footer { margin: 6px -10px 0; padding-top: 6px; gap: 0; }
   footer .play { width: 60px; height: 60px; }
@@ -281,11 +299,14 @@ body:has(.pop.above:not([hidden])) #toast { top: calc(8px + env(safe-area-inset-
   #answers button, .ask-more button { min-height: 40px; }
   .tabs { gap: 16px; }
   .tabs button { min-height: 44px; font-size: .98rem; }
+  /* Four tabs and their buttons would not fit otherwise. */
+  .tabs .long { display: none; }
+  .tabs .short { display: inline; }
   .parts .head { gap: 2px; }
   /* The tab scrolls as a whole. */
   #player > .lists { grid-area: lists; display: block; max-width: none; margin: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   .parts, .panel { display: block; }
-  #parts, #lyrics, #changes { max-height: none; overflow: visible; }
+  #parts, #lyrics, #chords, #changes { max-height: none; overflow: visible; }
   .head { min-height: 44px; }
   footer { grid-area: bar; width: 100%; max-width: 500px; margin: 0 auto; padding: 4px 0 calc(4px + env(safe-area-inset-bottom)); }
   footer .play { width: 52px; height: 52px; }

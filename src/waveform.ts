@@ -1,13 +1,14 @@
 import { lowerBound, type Loop } from './transport.ts';
 import type { Checkpoint } from './store.ts';
 import { describe, type Section } from './beats.ts';
+import { chordAt, label, type Chord } from './chords.ts';
 
 const PEAKS_PER_SECOND = 100;
 
 export interface Scene {
   duration: number; position: number; peaks: Float32Array;
   beats: number[]; accents: Set<number>; sections: Section[];
-  loop: Loop | null; checkpoints: Checkpoint[];
+  loop: Loop | null; checkpoints: Checkpoint[]; chords: Chord[];
 }
 
 export function computePeaks(audio: AudioBuffer): Float32Array {
@@ -30,6 +31,8 @@ export type DragMode = 'start' | 'end' | 'scrub';
 /** Peaks per bar and bar pitch (CSS pixels) of the scrolling view: about 83 pixels per second. */
 const DETAIL_PEAKS = 6, DETAIL_PITCH = 5;
 const LABELS = 20;
+/** Height of the chords below the waveform. */
+const LANE = 26;
 /** Widths of the handles at the top, which snap, and at the bottom, which do not. */
 const WIDE = 14, NARROW = 10;
 const handleHeight = (width: number) => Math.round(width * 1.2);
@@ -93,7 +96,7 @@ export class Waveform {
     if (!this.scrolling) return null;
     const box = this.canvas.getBoundingClientRect();
     const px = clientX - box.left, py = clientY - box.top, scale = this.scale(s);
-    const labels = s.sections.length > 1 ? LABELS : 0;
+    const labels = (s.sections.length > 1 ? LABELS : 0) + (s.chords.length ? LANE : 0);
     let best: Handle | null = null, nearest = Infinity;
     const consider = (target: Handle['target'], time: number, from: number, to: number) => {
       const dx = Math.abs(box.width / 2 + (time - s.position) * scale - px);
@@ -130,8 +133,9 @@ export class Waveform {
     g.clearRect(0, 0, w, full);
     if (!s.duration || !w) return;
     const px = (css: number) => Math.round(css * ratio);
-    // Tempo changes are labelled below the waveform, checkpoints above it.
-    const h = full - (scrolling && s.sections.length > 1 ? px(LABELS) : 0);
+    // Chords and labels of tempo changes are below the waveform, those of checkpoints above it.
+    const below = full - (scrolling && s.sections.length > 1 ? px(LABELS) : 0);
+    const h = below - (scrolling && s.chords.length ? px(LANE) : 0);
     const scale = this.scale(s) * ratio;
     const origin = scrolling ? Math.round(s.position * scale) - Math.round(w / 2) : 0;
     const x = (t: number) => Math.round(t * scale) - origin;
@@ -187,6 +191,28 @@ export class Waveform {
         }
       }
     }
+    if (scrolling && s.chords.length) {
+      const current = chordAt(s.chords, s.position);
+      g.font = `600 ${px(15)}px system-ui, sans-serif`;
+      for (let i = Math.max(0, chordAt(s.chords, origin / scale)); i < s.chords.length; i++) {
+        const from = x(s.chords[i]!.start), to = i + 1 < s.chords.length ? x(s.chords[i + 1]!.start) : x(s.duration);
+        if (from > w) break;
+        const gap = px(1);
+        g.fillStyle = i === current ? colors.accent! : colors.wave!;
+        g.globalAlpha = i === current ? 0.3 : 0.25;
+        g.fillRect(from + gap, h + px(3), to - from - 2 * gap, below - h - px(4));
+        g.globalAlpha = 1;
+        g.save();
+        g.beginPath();
+        g.rect(from, h, to - from - 2 * gap, below - h);
+        g.clip();
+        g.fillStyle = !s.chords[i]!.name ? colors.muted! : i === current ? colors.accent! : colors.text!;
+        // The name of a long chord stays in view while it lasts.
+        const text = label(s.chords[i]!), room = to - px(6) - g.measureText(text).width;
+        g.fillText(text, Math.max(from + px(6), Math.min(px(6), room)), below - px(8));
+        g.restore();
+      }
+    }
     g.font = `600 ${px(13)}px system-ui, sans-serif`;
     s.checkpoints.forEach((c, i) => {
       const cx = x(c.time);
@@ -209,7 +235,7 @@ export class Waveform {
       const next = s.sections[i + 1];
       g.save();
       g.beginPath();
-      g.rect(cx, h, next ? x(next.start) - cx - px(6) : w, full - h);
+      g.rect(cx, below, next ? x(next.start) - cx - px(6) : w, full - below);
       g.clip();
       g.fillText(describe(section), cx + px(10), full - px(5));
       g.restore();

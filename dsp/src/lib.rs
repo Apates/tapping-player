@@ -10,6 +10,8 @@
 //! 6. Where all notes are equally loud, choosing the beats among them by the bars they form.
 //! 7. Bar length and bar starts within each part, again allowing changes.
 
+mod cqt;
+
 use std::f32::consts::PI;
 
 const FFT_SIZE: usize = 512;
@@ -1608,6 +1610,17 @@ pub unsafe extern "C" fn dsp_analyze(ptr: *mut f32, len: usize, sample_rate: f32
     out.push(a.beats.len() as f64);
     out.extend(a.beats);
     out.leak().as_ptr()
+}
+
+/// Spectrogram for the chord network (see `cqt`), of samples at 22,050 Hz, which are freed.
+/// Returns a pointer to `1 + len / 512` frames of 252 f32 values, valid for the module's lifetime.
+///
+/// # Safety
+/// `ptr` and `len` must come from one `dsp_alloc` call and be used only once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dsp_cqt(ptr: *mut f32, len: usize) -> *const f32 {
+    let samples = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)) };
+    cqt::cqt(&samples).leak().as_ptr()
 }
 
 #[cfg(test)]

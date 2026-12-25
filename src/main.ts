@@ -7,10 +7,11 @@ import {
 import { ENOUGH_TAPS, PAUSE, readable, Taps } from './tap.ts';
 import { closePopover, openPopover, trigger } from './popover.ts';
 import { computePeaks, Waveform, type DragMode, type Handle, type Scene } from './waveform.ts';
-import { addTrack, deleteTrack, listTracks, loadAudio, loadStems, saveStems, saveTrack, type Checkpoint, type Track } from './store.ts';
+import { addTrack, deleteTrack, listTracks, loadAudio, loadHeard, loadStems, saveHeard, saveStems, saveTrack, type Checkpoint, type Track } from './store.ts';
 import { nextQuestion, type Question, type Topic } from './questions.ts';
 import { decodeStems, gains, hasGpu, MAX_MINUTES, MAX_STEMS, nameFromFile, newStem, separateStems, type StemFile } from './stems.ts';
 import { detectLyrics, LANGUAGES, lineAt, type LyricLine } from './lyrics.ts';
+import { chordAt, clean, correct, decode, fits, fix, hearChords, keyName, label, LEVELS, NO_CHORD, pretty, respell, scale, toChords, USUAL, type Chord, type Fixed, type Heard, type Key } from './chords.ts';
 import { glide, scrolling, setIcon, setRows } from './motion.ts';
 import { isZip, pack, unpack } from './practice.ts';
 import type { AnalysisResult, Hints } from './analysis.worker.ts';
@@ -101,6 +102,7 @@ async function removeTrack(t: Track) {
   if (!confirm(`Delete "${t.name}" with its loop and checkpoints?`)) return;
   if (separation?.id === t.id) separation.abort.abort();
   if (listening?.id === t.id) listening.abort.abort();
+  if (recognising?.id === t.id) recognising.abort.abort();
   if (t.id === track?.id) {
     engine.pause();
     updatePlay();
@@ -151,15 +153,15 @@ async function importFiles(files: File[]) {
     };
     try {
       status(`Adding ${file.name}…`);
-      let data = await file.arrayBuffer(), stems: ArrayBuffer[] = [];
+      let data = await file.arrayBuffer(), stems: ArrayBuffer[] = [], sounds: Heard | null = null;
       if (isZip(data)) {
         const packed = unpack(data);
         t = { id: t.id, added: t.added, ...packed.settings };
-        ({ audio: data, stems } = packed);
+        ({ audio: data, stems, heard: sounds } = packed);
       }
       // Refuse unreadable files before they reach the library. Decoding consumes its input, hence the copy.
       const audio = await engine.ctx.decodeAudioData(data.slice(0));
-      await addTrack(t, data, stems);
+      await addTrack(t, data, stems, sounds);
       if (!first) { first = t; await open(t, audio); }
     } catch (e) {
       problems.push(e instanceof DOMException && e.name === 'QuotaExceededError'
@@ -188,12 +190,15 @@ async function open(next: Track, decoded?: AudioBuffer) {
     if (id !== loadId) return;
     const stems = next.stems && await decodeStems(engine.ctx, await loadStems(next.id), audio.length).catch(() => null);
     if (id !== loadId) return;
+    const sounds = await loadHeard(next.id).catch(() => null);
+    if (id !== loadId) return;
     // Settings without readable audio are of no use.
     const broken = !!next.stems && stems?.length !== next.stems.length * 2;
     if (broken) delete next.stems;
     await engine.load(audio, broken ? null : stems ?? null);
     if (id !== loadId) return;
     track = next;
+    heard = sounds;
     recording = track.stems ? null : audio;
     renderStems();
     peaks = computePeaks(audio);
@@ -209,6 +214,7 @@ async function open(next: Track, decoded?: AudioBuffer) {
     applyTempo();
     renderMarks();
     renderLyrics();
+    renderChords();
     if (!track.tempo) await detect();
   } catch (e) {
     if (id === loadId) status(`Could not load ${next.name}: ${(e as Error).message}`, true);
@@ -302,6 +308,13 @@ async function setStems(id: string, files: StemFile[] | null) {
   if (!target.lyrics) renderLyrics();
 }
 
+/** Detections and separation need all the processor can give, so they run one at a time. */
+function working() {
+  const busy = !!separation || !!listening || !!recognising;
+  if (busy) status('Please wait until the other detection or separation is finished.');
+  return busy;
+}
+
 /** The service worker lets the page use several threads, but only from the second visit on. */
 function needsReload() {
   const needed = !crossOriginIsolated && !!navigator.serviceWorker?.controller;
@@ -312,7 +325,7 @@ function needsReload() {
 async function separateTrack() {
   const t = track, audio = recording;
   if (!t || !audio) return;
-  if (separation || listening) { status('Please wait until the other detection or separation is finished.'); return; }
+  if (working()) return;
   if (audio.duration > MAX_MINUTES * 60) { status(`Only recordings of up to ${MAX_MINUTES} minutes can be separated.`); return; }
   const gpu = await hasGpu();
   if (!gpu && needsReload()) return;
@@ -369,7 +382,7 @@ async function exportTrack() {
   status('Exporting…');
   try {
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(pack(t, await loadAudio(t.id), t.stems ? await loadStems(t.id) : []));
+    link.href = URL.createObjectURL(pack(t, await loadAudio(t.id), t.stems ? await loadStems(t.id) : [], t.chords ? await loadHeard(t.id) : null));
     link.download = `${t.name.replace(/[\\/:*?"<>|]/g, '_')}.practice.zip`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);
@@ -615,6 +628,7 @@ function applyTempo() {
   engine.setBeats(beats, accents);
   renderTempo();
   renderRate();
+  renderAmount();
 }
 
 function editTempo(change: (map: TempoMap) => TempoMap, keepQuestion = false) {
@@ -903,7 +917,7 @@ function highlight(list: HTMLElement, index: number) {
 let listening: { id: string; abort: AbortController; text: string; done: number } | null = null;
 let currentLine = -1;
 
-const TABS = ['parts', 'lyrics', 'changes'] as const;
+const TABS = ['parts', 'changes', 'lyrics', 'chords'] as const;
 
 /** Puts the line under the open tab. */
 function underline() {
@@ -930,6 +944,7 @@ function showTab(tab: typeof TABS[number]) {
   // Lines of lyrics are not bound to beats.
   $('snap').hidden = tab === 'lyrics';
   renderLyrics();
+  renderChords();
   // Brings the current row into view, which hidden lists do not do.
   currentMark = currentSection = -1;
 }
@@ -994,7 +1009,7 @@ const vocals = (t: Track) => t.stems?.findIndex((s) => /vocal|voice|gesang/i.tes
 async function findLyrics() {
   const t = track;
   if (!t) return;
-  if (listening || separation) { status('Please wait until the other detection or separation is finished.'); return; }
+  if (working()) return;
   if (needsReload()) return;
   if (!confirm([
     `Detecting lyrics takes a few minutes${t.lyrics ? ' and replaces the present ones' : ''}. Expect some mistakes, as singing is hard to understand; each line can be corrected.`,
@@ -1028,6 +1043,138 @@ async function findLyrics() {
 
 const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
 const languageName = (code: string) => { try { return languageNames.of(code) ?? code; } catch { return code; } };
+
+// --- Chords ------------------------------------------------------------------
+
+/** The detection in progress. It goes on when another track is opened. */
+let recognising: { id: string; abort: AbortController; text: string; done: number } | null = null;
+let currentChord = -1;
+/** What the chords of the current track can be chosen from again. */
+let heard: Heard | null = null;
+
+function renderChords() {
+  if (!track) return;
+  const t = track, chords = t.chords ?? [], busy = recognising?.id === t.id, shown = !$('chords-panel').hidden;
+  currentChord = -2;
+  $('no-chords').hidden = busy || chords.length > 0;
+  $('recognising').hidden = !busy;
+  $('chords').hidden = busy;
+  $('harmony').hidden = busy || !chords.length;
+  $('add-chord').hidden = !shown || busy;
+  if (busy) renderRecognising();
+  renderAmount();
+  $<HTMLSelectElement>('key').value = t.key ? `${t.key.root}${t.key.minor ? 'm' : ''}` : '';
+  $('scale').textContent = t.key ? scale(t.key).map(pretty).join(' ') : '';
+  setRows($('chords'), t.id, chords.map((c) => row(c.start, label(c), iconButton('pen', `Edit ${label(c)}`, () => editChord(c)), [])), [...chords]);
+}
+
+/** Shows how many chords are wanted, if they can still be chosen again. */
+function renderAmount() {
+  const usable = !!heard && fits(heard, beats);
+  $('amount').hidden = !usable;
+  $('outdated').hidden = !heard || usable;
+  input('chord-level').value = String(track?.chordLevel ?? USUAL);
+}
+
+/** Chooses the chords again. Those settled by hand stay. */
+function chooseChords(level: number) {
+  if (!track || !heard || !fits(heard, beats)) return;
+  const { key = null, fixed = [] } = track;
+  track.chordLevel = level;
+  const { chords } = toChords(decode(heard, beats, accents, LEVELS[level]), engine.duration);
+  setChords(track, correct(chords.map((c) => ({ ...c, name: respell(c.name, key) })), fixed, engine.duration));
+}
+
+function renderRecognising() {
+  if (!recognising || recognising.id !== track?.id) return;
+  $('recognising-text').textContent = recognising.text;
+  $<HTMLProgressElement>('recognising-bar').value = recognising.done;
+}
+
+function setChords(t: Track, chords: Chord[], fixed = t.fixed) {
+  if (chords.length) t.chords = chords; else delete t.chords;
+  if (fixed?.length) t.fixed = fixed; else delete t.fixed;
+  renderChords();
+  save();
+}
+
+/** Edits a chord. Leaving it empty removes it, so that the one before it lasts longer. */
+function editChord(chord: Chord, added = false) {
+  const t = track!, before = t.chords!, index = before.indexOf(chord), fixed = t.fixed ?? [];
+  const settle = (name: string) => fix(fixed, { start: chord.start, end: before[index + 1]?.start ?? engine.duration, name });
+  const hint = `Chord such as F#m7 or C/E, ${NO_CHORD} for none, empty to remove it`;
+  editRow($('chords').children[index]!, added ? '' : chord.name || NO_CHORD, hint, (text) => {
+    if (track !== t || t.chords !== before) return;
+    const name = text && (/^(n\.?c?\.?|[-–])$/i.test(text) ? '' : clean(text));
+    if (text && name === null) status(`"${text}" is not a chord. Write it like F#m7 or C/E.`, true);
+    if (text && name !== null) { chord.name = name; setChords(t, before, settle(name)); return; }
+    if (!added && text !== '') { renderChords(); return; }
+    // Without it, the chord before it lasts longer.
+    setChords(t, before.filter((c) => c !== chord), added ? fixed : settle(before[index - 1]?.name ?? ''));
+    if (!added) status('Chord removed.', false, () => { if (track === t) setChords(t, before, fixed); });
+  });
+}
+
+function addChord() {
+  if (!track || recognising?.id === track.id) return;
+  const start = snap(engine.position), chords = track.chords ?? [];
+  const existing = chords.find((c) => Math.abs(c.start - start) < MIN_PART);
+  if (existing) { editChord(existing); return; }
+  const chord: Chord = { start, name: '' };
+  setChords(track, [...chords, chord].sort((a, b) => a.start - b.start));
+  editChord(chord, true);
+}
+
+function chooseKey(value: string) {
+  if (!track) return;
+  const key: Key | null = value ? { root: parseInt(value), minor: value.endsWith('m') } : null;
+  if (key) track.key = key; else delete track.key;
+  const rename = <T extends Chord | Fixed>(all: T[] = []) => all.map((c) => ({ ...c, name: respell(c.name, key) }));
+  setChords(track, rename(track.chords), rename(track.fixed));
+}
+
+function followChords(position: number) {
+  const chords = track!.chords ?? [], index = chordAt(chords, position);
+  if (index === currentChord) return;
+  currentChord = index;
+  $('chord-now').textContent = index < 0 ? '–' : label(chords[index]!);
+  $('chord-next').textContent = chords[index + 1] ? label(chords[index + 1]!) : '–';
+  highlight($('chords'), index);
+}
+
+async function findChords() {
+  const t = track;
+  if (!t || working()) return;
+  if (t.chords && !confirm('Detect again? This replaces the chords and the key of this track, including your changes.')) return;
+  // The beats may be edited meanwhile.
+  const [times, bars] = [beats, accents], { duration } = engine;
+  const job = recognising = { id: t.id, abort: new AbortController(), text: 'Preparing…', done: 0 };
+  renderChords();
+  try {
+    const found = await hearChords(await loadAudio(t.id), times, (stage, done) => {
+      job.text = `${stage === 'download' ? 'Loading the chord model' : 'Listening'}… ${Math.round(done * 100)}%`;
+      job.done = done;
+      renderRecognising();
+    }, job.abort.signal);
+    recognising = null;
+    const { chords, key } = toChords(decode(found, times, bars, LEVELS[t.chordLevel ?? USUAL]), duration);
+    if (!chords.some((c) => c.name)) { status('No chords were found.'); return; }
+    flush();
+    const target = track?.id === t.id ? track : (await listTracks()).find((x) => x.id === t.id);
+    if (!target) return;
+    if (key) target.key = key; else delete target.key;
+    delete target.fixed;
+    await saveHeard({ ...target, chords }, found);
+    if (target === track) { heard = found; setChords(target, chords); }
+    status(`Chords of ${t.name} are ready${key ? `. The key seems to be ${pretty(keyName(key))}` : ''}.`);
+  } catch (e) {
+    if (!job.abort.signal.aborted) status(`Detecting chords failed: ${(e as Error).message}`, true);
+  } finally {
+    recognising = null;
+    // Redrawing would interrupt editing another track's chords.
+    if (track?.id === t.id) renderChords();
+  }
+}
 
 // --- Tempo and transport -----------------------------------------------------
 
@@ -1106,6 +1253,13 @@ on('redo-lyrics', () => void findLyrics());
 on('cancel-lyrics', () => listening?.abort.abort());
 on('add-line', addLine);
 $('language').append(...LANGUAGES.map((l) => new Option(languageName(l), l)));
+on('detect-chords', () => void findChords());
+on('redo-chords', () => void findChords());
+on('cancel-chords', () => recognising?.abort.abort());
+on('add-chord', addChord);
+input('chord-level').oninput = () => chooseChords(input('chord-level').valueAsNumber);
+$('key').append(new Option('Key unknown', ''), ...[false, true].flatMap((minor) => Array.from({ length: 12 }, (_, root) => new Option(pretty(keyName({ root, minor })), `${root}${minor ? 'm' : ''}`))));
+$<HTMLSelectElement>('key').onchange = (e) => chooseKey((e.target as HTMLSelectElement).value);
 on('separate', () => void separateTrack());
 on('cancel-separation', () => separation?.abort.abort());
 on('remove-stems', () => {
@@ -1192,7 +1346,7 @@ addEventListener('drop', (e) => {
 
 const scene = (): Scene => ({
   duration: engine.duration, position: engine.position, peaks, beats, accents, sections: track?.tempo?.sections ?? [],
-  loop: track?.loop ?? null, checkpoints: track?.checkpoints ?? [],
+  loop: track?.loop ?? null, checkpoints: track?.checkpoints ?? [], chords: track?.chords ?? [],
 });
 
 for (const wave of [detail, overview]) {
@@ -1306,6 +1460,7 @@ addEventListener('pagehide', flush);
     $('time').textContent = format(s.position);
     followMark(s.position);
     followLyrics(s.position);
+    followChords(s.position);
     followSection(s.position);
   }
   requestAnimationFrame(frame);
