@@ -162,14 +162,20 @@ export function rewrite(line: LyricLine, text: string): LyricLine {
   return { ...line, text, words };
 }
 
-/** The line being sung, or -1 during longer breaks. Lines light up slightly early, to be read in time. */
+/**
+ * How much earlier than their timestamps words and lines light up, in seconds. The model puts words about 0.2 s
+ * after they are heard to begin (measured on three songs); the rest is for reading them in time.
+ */
+const LEAD = 0.3;
+
+/** The line being sung, or -1 during longer breaks. */
 export function lineAt(lines: LyricLine[], position: number): number {
-  const index = lines.findLastIndex((l) => l.start <= position + 0.15);
+  const index = lines.findLastIndex((l) => l.start <= position + LEAD);
   return index >= 0 && position <= lines[index]!.end + 2 ? index : -1;
 }
 
-/** The last word of a line that has begun, or -1. */
-export const wordAt = (line: LyricLine | undefined, position: number) => line?.words?.findLastIndex((w) => w.start <= position + 0.05) ?? -1;
+/** The last word of a line that has begun or is about to, or -1. */
+export const wordAt = (line: LyricLine | undefined, position: number) => line?.words?.findLastIndex((w) => w.start <= position + LEAD) ?? -1;
 
 /** Writes down what is sung. `language` is a code such as "de", or empty to detect it. */
 export async function detectLyrics(audio: ArrayBuffer, language: string, progress: (stage: 'download' | 'listen', done: number) => void, signal: AbortSignal): Promise<{ words: Word[]; language: string }> {

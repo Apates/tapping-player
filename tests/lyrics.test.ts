@@ -47,7 +47,7 @@ test('odd timestamps and sounds without words do no harm', () => {
 
 test('the current line is known, except in long breaks', () => {
   const lines = [{ start: 1, end: 3, text: 'a' }, { start: 3.5, end: 5, text: 'b' }];
-  assert.deepEqual([0, 0.9, 3.2, 3.4, 6, 9].map((t) => lineAt(lines, t)), [-1, 0, 0, 1, 1, -1]);
+  assert.deepEqual([0, 0.9, 3.1, 3.4, 6, 9].map((t) => lineAt(lines, t)), [-1, 0, 0, 1, 1, -1]);
 });
 
 /** Beats at 120 BPM in 4/4, with the first bar at `first`. */
@@ -83,7 +83,7 @@ test('Chinese and Japanese can be divided, too', () => {
 
 test('the current word is known', () => {
   const line = toLines(words('one two three', 2, 1))[0]!;
-  assert.deepEqual([1, 2, 3.5, 9].map((t) => wordAt(line, t)), [-1, 0, 1, 2]);
+  assert.deepEqual([1, 1.8, 2, 2.8, 3.5, 9].map((t) => wordAt(line, t)), [-1, 0, 0, 1, 1, 2]);
   assert.equal(wordAt({ start: 0, end: 1, text: 'by hand' }, 0.5), -1);
 });
 

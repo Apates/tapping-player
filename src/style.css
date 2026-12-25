@@ -120,7 +120,8 @@ canvas { display: block; width: 100%; touch-action: none; cursor: pointer; }
 #lyrics .jump { flex: 0 1 auto; align-items: baseline; padding-block: 9px; text-align: left; white-space: normal; user-select: none; }
 #lyrics .jump span { font-size: 1.1rem; overflow-wrap: anywhere; }
 #lyrics [aria-current] .jump > span { color: var(--accent); font-weight: 600; }
-/* Within the current line, words light up as they are sung. */
+/* Within the current line, words light up as they are sung. Fading would make them late. */
+#lyrics .jump > span > span { transition: none; }
 #lyrics [aria-current] .jump > span > span:not(.sung) { color: var(--text); }
 .warning { padding: 8px 12px; border-left: 3px solid var(--mark); }
 .rows { list-style: none; margin: 0; padding: 0; }
