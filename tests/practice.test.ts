@@ -8,6 +8,7 @@ const bytes = (...v: number[]) => new Uint8Array(v).buffer;
 const track: Track = {
   id: 'x', added: 1, name: 'Süßer Song', rate: 0.7, checkpoints: [{ id: 'a', name: 'Intro', time: 2 }], loop: { start: 2, end: 4 }, loopFrom: 'a',
   tempo: { sections: [{ start: 0, bpm: 100, beatsPerBar: 4, unit: 4, tracked: false }], tracked: [], edited: true },
+  lyrics: [{ start: 1, end: 2, text: 'Grüße' }],
   stems: [{ ...newStem('Vocals'), muted: true }, newStem('Rest')],
 };
 
@@ -21,7 +22,7 @@ test('a practice file brings everything back', async () => {
 });
 
 test('senseless settings are left out', async () => {
-  const bad = { ...track, rate: 90, loop: { start: 5, end: 1 }, checkpoints: [{ time: 'x' }], tempo: { sections: [], tracked: [] } } as unknown as Track;
+  const bad = { ...track, lyrics: [{ text: 5 }], rate: 90, loop: { start: 5, end: 1 }, checkpoints: [{ time: 'x' }], tempo: { sections: [], tracked: [] } } as unknown as Track;
   const { settings, stems } = unpack(await pack(bad, bytes(1), [bytes(4)]).arrayBuffer());
   assert.deepEqual(settings, { name: 'Süßer Song', rate: 1, loop: null, loopFrom: null, checkpoints: [], tempo: null });
   assert.equal(stems.length, 0);

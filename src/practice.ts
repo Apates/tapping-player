@@ -1,5 +1,6 @@
 /** Practice files carry a track with its stems and settings to another device. They are plain, uncompressed ZIP archives. */
 import type { Track } from './store.ts';
+import type { LyricLine } from './lyrics.ts';
 import { MAX_STEMS, type Stem } from './stems.ts';
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
@@ -91,6 +92,7 @@ export function unpack(buffer: ArrayBuffer): { settings: Omit<Track, 'id' | 'add
     && !!list(tempo.sections, (s) => number(s.start) && number(s.bpm) && s.bpm > 0 && number(s.beatsPerBar) && s.beatsPerBar > 0 && number(s.unit));
   const goodLoop = record(loop) && number(loop.start) && number(loop.end) && loop.end > loop.start && checkpoints.some((c) => c.id === loopFrom);
   const stems = list<Stem>(raw.stems, (s) => typeof s.name === 'string' && number(s.volume) && s.volume >= 0 && s.volume <= 1) ?? [];
+  const lyrics = list<LyricLine>(raw.lyrics, (l) => typeof l.text === 'string' && number(l.start) && number(l.end))?.map(({ start, end, text }) => ({ start, end, text }));
   const sounds = stems.map((_, i) => files.get(`stem-${i + 1}`));
   const complete = stems.length > 0 && stems.length <= MAX_STEMS && sounds.every((s) => !!s);
   return {
@@ -101,6 +103,7 @@ export function unpack(buffer: ArrayBuffer): { settings: Omit<Track, 'id' | 'add
       loop: goodLoop ? loop as unknown as Track['loop'] : null,
       loopFrom: goodLoop ? loopFrom as string : null,
       rate: number(raw.rate) && raw.rate >= 0.3 && raw.rate <= 1.5 ? raw.rate : 1,
+      ...(lyrics?.length && { lyrics: lyrics.sort((a, b) => a.start - b.start) }),
       ...(complete && { stems: stems.map(({ name, volume, muted, solo }) => ({ name, volume, muted: !!muted, solo: !!solo })) }),
     },
     audio,

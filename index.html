@@ -31,6 +31,9 @@
     <symbol id="i-reset" viewBox="0 0 24 24"><path d="M5 12a7 7 0 1 0 2.05-4.95L4.5 9.6M4.5 4.5v5.1h5.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-snap" viewBox="0 0 24 24"><path d="M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
     <symbol id="i-free" viewBox="0 0 24 24"><path d="M5 4v8a7 7 0 0 0 14 0V4h-4v8a3 3 0 0 1-6 0V4zM5 8h4M15 8h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M3 21L21 3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9z"/><path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5M5 14v5h14v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-files" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
     <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
   </svg>
 
@@ -49,24 +52,39 @@
       <div class="ask-more"><button id="listen">Listen with click</button><button id="ask-skip">Not sure</button></div>
     </section>
 
-    <div class="columns">
-    <section class="parts" aria-labelledby="h-parts">
+    <div class="lists">
+    <section class="parts">
       <div class="head">
-        <h2 id="h-parts">Checkpoints</h2>
-        <button class="icon snap" aria-label="Snap to beats" title="Snap to beats" aria-pressed="true"><svg aria-hidden="true"><use href="#i-snap"/></svg></button>
+        <div class="tabs" role="tablist">
+          <button id="tab-parts" role="tab" aria-controls="parts-panel" aria-selected="true">Checkpoints</button>
+          <button id="tab-lyrics" role="tab" aria-controls="lyrics-panel" aria-selected="false">Lyrics</button>
+          <button id="tab-changes" role="tab" aria-controls="changes-panel" aria-selected="false">Tempo</button>
+        </div>
+        <button id="redo-lyrics" class="icon" aria-label="Detect lyrics again" title="Detect lyrics again" hidden><svg aria-hidden="true"><use href="#i-reset"/></svg></button>
+        <button id="add-line" class="icon" aria-label="Add a line at the playhead" title="Add a line at the playhead" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button id="snap" class="icon" aria-label="Snap to beats" title="Snap to beats" aria-pressed="true"><svg aria-hidden="true"><use href="#i-snap"/></svg></button>
         <button id="add-mark" class="icon" aria-label="Add checkpoint at the playhead" title="Add checkpoint at the playhead"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button id="add-change" class="icon" aria-label="Add tempo change at the playhead" title="Add tempo change at the playhead" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
       </div>
+      <div id="parts-panel" class="panel" role="tabpanel" aria-labelledby="tab-parts">
       <p id="no-parts">Add a checkpoint at the playhead to jump back to it or loop from it.</p>
       <ol id="parts" class="rows"></ol>
-    </section>
-
-    <section class="tempo" aria-labelledby="h-tempo">
-      <div class="head">
-        <h2 id="h-tempo">Tempo and metre</h2>
-        <button class="icon snap" aria-label="Snap to beats" title="Snap to beats" aria-pressed="true"><svg aria-hidden="true"><use href="#i-snap"/></svg></button>
-        <button class="icon add-change" aria-label="Add tempo change at the playhead" title="Add tempo change at the playhead"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
       </div>
+      <div id="lyrics-panel" class="panel" role="tabpanel" aria-labelledby="tab-lyrics" hidden>
+      <div id="no-lyrics">
+        <p id="lyrics-hint"></p>
+        <div class="start"><select id="language" aria-label="Language of the lyrics"><option value="">Any language</option></select><button id="detect-lyrics" class="primary">Detect lyrics</button></div>
+      </div>
+      <div id="listening" hidden>
+        <p id="listening-text"></p>
+        <progress id="listening-bar" max="1"></progress>
+        <button id="cancel-lyrics" class="wide">Cancel</button>
+      </div>
+      <ol id="lyrics" class="rows"></ol>
+      </div>
+      <div id="changes-panel" class="panel" role="tabpanel" aria-labelledby="tab-changes" hidden>
       <ol id="changes" class="rows"></ol>
+      </div>
     </section>
     </div>
 
@@ -97,8 +115,9 @@
 
   <div id="library" class="pop" role="dialog" aria-label="Tracks" tabindex="-1" hidden><div>
     <ul id="library-list" class="rows"></ul>
-    <label class="button primary">Add audio<input type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus,.zip,application/zip" multiple data-tracks></label>
-    <button id="export" class="wide" title="One file with recording, stems, checkpoints and tempo, to add on another device">Export current track</button>
+    <hr>
+    <label class="button action"><svg aria-hidden="true"><use href="#i-plus"/></svg>Add audio<input type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus,.zip,application/zip" multiple data-tracks></label>
+    <button id="export" class="action" title="One file with recording, stems, checkpoints and tempo, to add on another device"><svg aria-hidden="true"><use href="#i-export"/></svg>Export current track</button>
   </div></div>
 
   <div id="volume" class="pop" role="dialog" aria-label="Volume" tabindex="-1" hidden><div>
@@ -111,15 +130,15 @@
     <ul id="stem-list"></ul>
     <div id="no-stems">
       <p>Mute or solo vocals, drums, bass and the rest.</p>
-      <button id="separate" class="wide">Separate this track</button>
-      <label class="button wide">Use stem files<input type="file" id="stem-files" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" multiple></label>
+      <button id="separate" class="primary">Separate this track</button>
+      <label class="button action"><svg aria-hidden="true"><use href="#i-files"/></svg>Use stem files<input type="file" id="stem-files" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" multiple></label>
     </div>
     <div id="separating" hidden>
       <p id="separating-text"></p>
       <progress id="separating-bar" max="1"></progress>
       <button id="cancel-separation" class="wide">Cancel</button>
     </div>
-    <button id="remove-stems" class="wide" hidden>Remove stems</button>
+    <button id="remove-stems" class="action" hidden><svg aria-hidden="true"><use href="#i-trash"/></svg>Remove stems</button>
   </div></div>
 
   <div id="speed" class="pop" role="dialog" aria-label="Speed" tabindex="-1" hidden><div>
@@ -132,8 +151,7 @@
   </div></div>
 
   <div id="tempo" class="pop" role="dialog" aria-label="Tempo and metre" tabindex="-1" hidden><div>
-    <div class="head"><h2 id="section-title"></h2>
-      <button class="icon add-change single-only" aria-label="Add tempo change at the playhead" title="Add tempo change at the playhead"><svg aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+    <div class="head"><h2 id="section-title"></h2></div>
     <p id="follows">The tempo varies here, so the click follows the recording. Setting a BPM makes it constant.</p>
     <div class="field"><label for="bpm">BPM</label>
       <span><button id="half" aria-label="Halve BPM">÷2</button><input id="bpm" type="number" min="20" max="400" step="0.01" inputmode="decimal"><button id="double" aria-label="Double BPM">×2</button></span></div>
@@ -147,7 +165,7 @@
       <button data-shift="1" aria-label="Bar one beat later">+ beat</button>
     </div>
     <hr>
-    <button id="detect" class="wide">Detect</button>
+    <button id="detect" class="action"><svg aria-hidden="true"><use href="#i-reset"/></svg>Detect again</button>
   </div></div>
   <script type="module" src="/src/main.ts"></script>
 </body>

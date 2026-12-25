@@ -10,6 +10,8 @@ import { computePeaks, Waveform, type DragMode, type Handle, type Scene } from '
 import { addTrack, deleteTrack, listTracks, loadAudio, loadStems, saveStems, saveTrack, type Checkpoint, type Track } from './store.ts';
 import { nextQuestion, type Question, type Topic } from './questions.ts';
 import { decodeStems, gains, hasGpu, MAX_MINUTES, MAX_STEMS, nameFromFile, newStem, separateStems, type StemFile } from './stems.ts';
+import { detectLyrics, LANGUAGES, lineAt, type LyricLine } from './lyrics.ts';
+import { glide, scrolling, setIcon, setRows } from './motion.ts';
 import { isZip, pack, unpack } from './practice.ts';
 import type { AnalysisResult, Hints } from './analysis.worker.ts';
 
@@ -23,7 +25,7 @@ const engine = new Engine();
 const detail = new Waveform($<HTMLCanvasElement>('detail'), true);
 const overview = new Waveform($<HTMLCanvasElement>('overview'), false);
 const css = getComputedStyle(document.documentElement);
-const colors = Object.fromEntries(['text', 'muted', 'accent', 'wave', 'loop', 'mark', 'change'].map((n) => [n, css.getPropertyValue(`--${n}`).trim()]));
+const colors = Object.fromEntries(['text', 'muted', 'accent', 'wave', 'mark', 'change'].map((n) => [n, css.getPropertyValue(`--${n}`).trim()]));
 
 let track: Track | null = null;
 let peaks: Float32Array = new Float32Array();
@@ -42,12 +44,14 @@ let statusTimer = 0;
 function status(text: string, error = false, undo?: () => void) {
   clearTimeout(statusTimer);
   const toast = $('toast'), button = toast.querySelector('button')!;
+  // The text stays while the message fades out.
+  if (!text) { toast.classList.remove('shown'); return; }
   toast.querySelector('span')!.textContent = text;
   toast.classList.toggle('error', error);
-  toast.classList.toggle('shown', !!text);
+  toast.classList.add('shown');
   button.hidden = !undo;
   button.onclick = () => { undo?.(); status(''); };
-  if (text && !text.endsWith('…')) statusTimer = window.setTimeout(() => status(''), error || undo ? 8000 : 5000);
+  if (!text.endsWith('…')) statusTimer = window.setTimeout(() => status(''), error || undo ? 8000 : 5000);
 }
 
 let saveTimer = 0;
@@ -67,16 +71,18 @@ function flush() {
 
 async function refreshLibrary() {
   const all = await listTracks();
-  $('library-list').replaceChildren(...all.map((t) => {
+  setRows($('library-list'), 'library', all.map((t) => {
     const pick = document.createElement('button');
     pick.className = 'pick';
-    pick.textContent = t.name;
+    const name = document.createElement('span');
+    name.textContent = pick.title = t.name;
+    pick.append(name);
     if (t.id === track?.id) pick.setAttribute('aria-current', 'true');
     pick.onclick = () => { closePopover(); void choose(t.id); };
     const li = document.createElement('li');
     li.append(pick, iconButton('trash', `Delete ${t.name}`, () => void removeTrack(t)));
     return li;
-  }));
+  }), all.map((t) => t.id));
   $('title').textContent = track?.name ?? 'Tapping Player';
   $('open-library').hidden = !all.length;
   $('empty').hidden = all.length > 0;
@@ -94,6 +100,7 @@ async function choose(id: string) {
 async function removeTrack(t: Track) {
   if (!confirm(`Delete "${t.name}" with its loop and checkpoints?`)) return;
   if (separation?.id === t.id) separation.abort.abort();
+  if (listening?.id === t.id) listening.abort.abort();
   if (t.id === track?.id) {
     engine.pause();
     updatePlay();
@@ -199,6 +206,7 @@ async function open(next: Track, decoded?: AudioBuffer) {
     selected = 0;
     applyTempo();
     renderMarks();
+    renderLyrics();
     if (!track.tempo) await detect();
   } catch (e) {
     if (id === loadId) status(`Could not load ${next.name}: ${(e as Error).message}`, true);
@@ -223,10 +231,11 @@ function renderStems() {
   const stems = track?.stems ?? [], busy = !!separation && separation.id === track?.id;
   $('stem-list').replaceChildren(...stems.map((stem, i) => {
     const li = document.createElement('li');
-    const button = (className: string, text: string, label: string, run: () => void) => {
+    const button = (className: string, text: string, label: string, run: () => void, icon = '') => {
       const b = document.createElement('button'), span = document.createElement('span');
       b.className = className;
       span.textContent = text;
+      if (icon) b.innerHTML = `<svg aria-hidden="true"><use href="#i-${icon}"/></svg>`;
       b.append(span);
       b.setAttribute('aria-label', label);
       b.title = label;
@@ -238,7 +247,7 @@ function renderStems() {
     slider.setAttribute('aria-label', `Volume of ${stem.name}`);
     slider.oninput = () => { stem.volume = slider.valueAsNumber / 100; applyStems(); save(); };
     li.append(
-      button('mute', stem.name, `Mute ${stem.name}`, () => { stem.muted = !stem.muted; }),
+      button('mute', stem.name, `Mute ${stem.name}`, () => { stem.muted = !stem.muted; }, stem.muted ? 'mute' : 'volume'),
       slider,
       button('solo', 'Solo', `Solo ${stem.name}`, () => { stem.solo = !stem.solo; }),
     );
@@ -265,6 +274,7 @@ function applyStems() {
   [...$('stem-list').children].forEach((li, i) => {
     li.classList.toggle('silent', !levels[i]);
     li.querySelector('.mute')!.setAttribute('aria-pressed', String(stems[i]!.muted));
+    setIcon(li.querySelector('.mute')!, stems[i]!.muted ? 'mute' : 'volume');
     li.querySelector('.solo')!.setAttribute('aria-pressed', String(stems[i]!.solo));
   });
 }
@@ -287,19 +297,23 @@ async function setStems(id: string, files: StemFile[] | null) {
   // Anything changed meanwhile was saved without the stems.
   save();
   renderStems();
+  if (!target.lyrics) renderLyrics();
+}
+
+/** The service worker lets the page use several threads, but only from the second visit on. */
+function needsReload() {
+  const needed = !crossOriginIsolated && !!navigator.serviceWorker?.controller;
+  if (needed) status('Please reload the app once first. It is much faster after that.');
+  return needed;
 }
 
 async function separateTrack() {
   const t = track, audio = recording;
   if (!t || !audio) return;
-  if (separation) { status('Another track is being separated. Please wait for it to finish.'); return; }
+  if (separation || listening) { status('Please wait until the other detection or separation is finished.'); return; }
   if (audio.duration > MAX_MINUTES * 60) { status(`Only recordings of up to ${MAX_MINUTES} minutes can be separated.`); return; }
   const gpu = await hasGpu();
-  // The service worker isolates the page, but only from the second visit on.
-  if (!gpu && !crossOriginIsolated && navigator.serviceWorker?.controller) {
-    status('Please reload the app once first. Separating is much faster after that.');
-    return;
-  }
+  if (!gpu && needsReload()) return;
   const phone = matchMedia('(pointer: coarse) and (hover: none)').matches;
   if (!confirm([
     gpu ? 'Separating takes a few minutes.' : 'This browser offers no graphics acceleration, so separating takes longer than the track itself.',
@@ -408,6 +422,10 @@ async function detect(answered = false) {
 
 /** Shows a question about something the detection is unsure of, or none. */
 function ask(question: Question | null, result?: AnalysisResult) {
+  glide(document.querySelector('.lists')!, () => showQuestion(question, result));
+}
+
+function showQuestion(question: Question | null, result?: AnalysisResult) {
   $('ask').hidden = !question;
   if (!question || !result) return;
   const button = (label: string, run: () => void) => {
@@ -479,8 +497,7 @@ function addChangeHere() {
   const { map, index } = addChange(track.tempo, snap(engine.position));
   if (map === track.tempo) status('This section already starts here.');
   editTempo(() => map);
-  const sections = map.sections.length;
-  openTempo(index, sections > 1 ? undefined : $('open-beat'));
+  openTempo(index);
 }
 
 /** Shows a tempo change at another place while it is dragged. The click follows once it is dropped. */
@@ -499,13 +516,11 @@ function renderTempo() {
   currentSection = -1;
   if (!map) return;
   selected = Math.min(selected, map.sections.length - 1);
-  // With a single tempo, everything about sections stays out of the way.
-  document.body.classList.toggle('single-tempo', map.sections.length === 1);
-  $('changes').replaceChildren(...map.sections.map((s, i) => {
+  setRows($('changes'), track!.id, map.sections.map((s, i) => {
     const from = i ? s.start : 0;
     const pen = iconButton('pen', `Edit ${describe(s)}`, () => openTempo(i));
     return row(from, describe(s), pen, i ? [iconButton('trash', `Delete change at ${format(from)}`, () => deleteChange(i))] : []);
-  }));
+  }), map.sections.map((s) => s.start));
   const s = map.sections[selected]!;
   $('section-title').textContent = map.sections.length === 1 ? 'Tempo and metre' : `From ${format(selected ? s.start : 0)}`;
   input('bpm').value = String(+s.bpm.toFixed(2));
@@ -525,7 +540,7 @@ function followSection(position: number) {
   const s = map.sections[index]!;
   $('tempo-now').textContent = String(Math.round(s.bpm));
   $('metre-now').textContent = metre(s);
-  [...$('changes').children].forEach((el, i) => el.toggleAttribute('aria-current', i === index));
+  highlight($('changes'), index);
   renderRate();
 }
 
@@ -533,10 +548,8 @@ function followSection(position: number) {
 let snapping = true;
 function toggleSnap() {
   snapping = !snapping;
-  for (const b of document.querySelectorAll('.snap')) {
-    b.setAttribute('aria-pressed', String(snapping));
-    b.querySelector('use')!.setAttribute('href', snapping ? '#i-snap' : '#i-free');
-  }
+  $('snap').setAttribute('aria-pressed', String(snapping));
+  setIcon($('snap'), snapping ? 'snap' : 'free');
   status(snapping ? 'Snapping to the nearest beat.' : 'Placing exactly at the playhead, also between beats.');
 }
 
@@ -635,31 +648,37 @@ function renderMarks() {
   const t = track;
   currentMark = -1;
   $('no-parts').hidden = t.checkpoints.length > 0;
-  $('parts').replaceChildren(...t.checkpoints.map((c, i) => {
+  setRows($('parts'), t.id, t.checkpoints.map((c, i) => {
     const pen = iconButton('pen', `Rename ${c.name}`, () => renameMark(i));
     const loop = iconButton('loop', `Loop ${c.name}`, () => (t.loopFrom === c.id ? stopLoop() : loopPart(i)));
     loop.classList.add('loop');
     return row(c.time, c.name, pen, [loop, iconButton('trash', `Delete ${c.name}`, () => deleteMark(i))]);
-  }));
+  }), t.checkpoints.map((c) => c.id));
   renderPartLoops();
 }
 
 function renameMark(index: number) {
   const mark = track!.checkpoints[index]!;
-  const li = $('parts').children[index]!;
+  editRow($('parts').children[index]!, mark.name, 'Checkpoint name', (text) => {
+    if (text) { mark.name = text; save(); }
+    renderMarks();
+  });
+}
+
+/** Replaces the label of a row by a field. `finish` gets the text, or null if editing was cancelled. */
+function editRow(li: Element, value: string, label: string, finish: (text: string | null) => void) {
   const field = document.createElement('input');
-  field.value = mark.name;
-  field.setAttribute('aria-label', 'Checkpoint name');
+  field.value = value;
+  field.setAttribute('aria-label', label);
   let done = false;
-  const finish = (keep: boolean) => {
+  const end = (keep: boolean) => {
     if (done) return;
     done = true;
-    if (keep && field.value.trim()) { mark.name = field.value.trim(); save(); }
-    renderMarks();
+    finish(keep ? field.value.trim() : null);
   };
-  field.onblur = () => finish(true);
+  field.onblur = () => end(true);
   field.onkeydown = (e) => {
-    if (e.key === 'Enter' || e.key === 'Escape') { e.stopPropagation(); finish(e.key === 'Enter'); }
+    if (e.key === 'Enter' || e.key === 'Escape') { e.stopPropagation(); end(e.key === 'Enter'); }
   };
   li.querySelector('.jump span')!.replaceWith(field);
   // A field inside a button would not take spaces, so move it out.
@@ -715,15 +734,152 @@ function followMark(position: number) {
   const index = markAt(position);
   if (index === currentMark) return;
   currentMark = index;
-  const list = $('parts');
+  highlight($('parts'), index);
+}
+
+/** Marks a row as the current one and brings it into view. */
+function highlight(list: HTMLElement, index: number) {
   [...list.children].forEach((el, i) => el.toggleAttribute('aria-current', i === index));
   const row = list.children[index];
-  if (!row) return;
+  // A hidden list has no size, and scrolling would disturb whoever is editing.
+  if (!row || !list.offsetParent || list.contains(document.activeElement?.closest('input') ?? null)) return;
   // In landscape, the lists scroll together instead of each on its own.
-  const box = list.scrollHeight > list.clientHeight + 1 ? list : list.closest('.columns')!;
+  const box = list.scrollHeight > list.clientHeight + 1 ? list : list.closest('.lists')!;
   const { top, height } = row.getBoundingClientRect();
-  box.scrollBy({ top: top - box.getBoundingClientRect().top - height / 2, behavior: 'smooth' });
+  box.scrollBy({ top: top - box.getBoundingClientRect().top - height / 2, behavior: scrolling() });
 }
+
+// --- Lyrics ------------------------------------------------------------------
+
+/** The detection in progress. It goes on when another track is opened. */
+let listening: { id: string; abort: AbortController; text: string; done: number } | null = null;
+let currentLine = -1;
+
+const TABS = ['parts', 'lyrics', 'changes'] as const;
+
+/** Puts the line under the open tab. */
+function underline() {
+  const tab = document.querySelector<HTMLElement>('.tabs [aria-selected=true]')!, { style } = tab.parentElement!;
+  style.setProperty('--at', `${tab.offsetLeft}px`);
+  style.setProperty('--size', `${tab.offsetWidth}`);
+}
+new ResizeObserver(underline).observe(document.querySelector('.tabs')!);
+
+function showTab(tab: typeof TABS[number]) {
+  const open = TABS.findIndex((name) => !$(`${name}-panel`).hidden), next = TABS.indexOf(tab);
+  if (open === next) return;
+  // The content comes in from the side its tab is on.
+  const bar = document.querySelector<HTMLElement>('.lists')!;
+  bar.style.setProperty('--side', next > open ? '1' : '-1');
+  bar.classList.add('switched');
+  for (const name of TABS) {
+    $(`tab-${name}`).setAttribute('aria-selected', String(name === tab));
+    $(`${name}-panel`).hidden = name !== tab;
+  }
+  underline();
+  $('add-mark').hidden = tab !== 'parts';
+  $('add-change').hidden = tab !== 'changes';
+  // Lines of lyrics are not bound to beats.
+  $('snap').hidden = tab === 'lyrics';
+  renderLyrics();
+  // Brings the current row into view, which hidden lists do not do.
+  currentMark = currentSection = -1;
+}
+
+function renderLyrics() {
+  if (!track) return;
+  const t = track, lines = t.lyrics ?? [], busy = listening?.id === t.id, shown = !$('lyrics-panel').hidden;
+  currentLine = -1;
+  $('no-lyrics').hidden = busy || lines.length > 0;
+  $('listening').hidden = !busy;
+  $('lyrics').hidden = busy;
+  $('redo-lyrics').hidden = !shown || busy || !lines.length;
+  $('add-line').hidden = !shown || busy;
+  $('lyrics-hint').textContent = vocals(t) < 0
+    ? 'Write down what is sung, line by line. This works best once the track is separated, which the volume window does.'
+    : 'Write down what is sung, line by line, from the vocals.';
+  if (busy) renderListening();
+  setRows($('lyrics'), t.id, lines.map((l) => row(l.start, l.text, iconButton('pen', `Edit "${l.text}"`, () => editLine(l)), [])), [...lines]);
+}
+
+function renderListening() {
+  if (!listening || listening.id !== track?.id) return;
+  $('listening-text').textContent = listening.text;
+  $<HTMLProgressElement>('listening-bar').value = listening.done;
+}
+
+function setLyrics(t: Track, lines: LyricLine[]) {
+  if (lines.length) t.lyrics = lines; else delete t.lyrics;
+  renderLyrics();
+  save();
+}
+
+/** Edits a line. Leaving it empty removes it. */
+function editLine(line: LyricLine) {
+  const t = track!, before = t.lyrics!, index = before.indexOf(line);
+  editRow($('lyrics').children[index]!, line.text, 'Line of the lyrics, empty to remove it', (text) => {
+    if (track !== t || t.lyrics !== before) return;
+    if (text) line.text = text;
+    if (text || (text === null && line.text)) { setLyrics(t, before); return; }
+    setLyrics(t, before.filter((l) => l !== line));
+    // A line that was just added and left empty needs no mention.
+    if (line.text) status('Line removed.', false, () => { if (track === t) setLyrics(t, before); });
+  });
+}
+
+function addLine() {
+  if (!track || listening?.id === track.id) return;
+  const line: LyricLine = { start: engine.position, end: Math.min(engine.duration, engine.position + 3), text: '' };
+  setLyrics(track, [...track.lyrics ?? [], line].sort((a, b) => a.start - b.start));
+  editLine(line);
+}
+
+function followLyrics(position: number) {
+  const index = lineAt(track!.lyrics ?? [], position);
+  if (index === currentLine) return;
+  currentLine = index;
+  highlight($('lyrics'), index);
+}
+
+const vocals = (t: Track) => t.stems?.findIndex((s) => /vocal|voice|gesang/i.test(s.name)) ?? -1;
+
+async function findLyrics() {
+  const t = track;
+  if (!t) return;
+  if (listening || separation) { status('Please wait until the other detection or separation is finished.'); return; }
+  if (needsReload()) return;
+  if (!confirm([
+    `Detecting lyrics takes a few minutes${t.lyrics ? ' and replaces the present ones' : ''}. Expect some mistakes, as singing is hard to understand; each line can be corrected.`,
+    'The first time, about 250 MB are downloaded. Your recording stays on this device.',
+  ].join('\n\n'))) return;
+  const job = listening = { id: t.id, abort: new AbortController(), text: 'Preparing…', done: 0 };
+  renderLyrics();
+  try {
+    const index = vocals(t);
+    const audio = index < 0 ? await loadAudio(t.id) : (await loadStems(t.id))[index]!;
+    const { lines, language } = await detectLyrics(audio, $<HTMLSelectElement>('language').value, (stage, done) => {
+      job.text = `${stage === 'download' ? 'Loading the speech model' : 'Listening'}… ${Math.round(done * 100)}%`;
+      job.done = done;
+      renderListening();
+    }, job.abort.signal);
+    listening = null;
+    if (!lines.length) { status('No singing was found.'); return; }
+    flush();
+    const target = track?.id === t.id ? track : (await listTracks()).find((x) => x.id === t.id);
+    if (!target) return;
+    if (target === track) setLyrics(target, lines); else await saveTrack({ ...target, lyrics: lines });
+    status(`Lyrics of ${t.name} are ready (${languageName(language)}).`);
+  } catch (e) {
+    if (!job.abort.signal.aborted) status(`Detecting lyrics failed: ${(e as Error).message}`, true);
+  } finally {
+    listening = null;
+    // Redrawing would interrupt editing another track's lines.
+    if (track?.id === t.id) renderLyrics();
+  }
+}
+
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
+const languageName = (code: string) => { try { return languageNames.of(code) ?? code; } catch { return code; } };
 
 // --- Tempo and transport -----------------------------------------------------
 
@@ -769,7 +925,7 @@ async function keepAwake() {
 
 function updatePlay() {
   $('play').setAttribute('aria-label', engine.playing ? 'Pause' : 'Play');
-  $('play').querySelector('use')!.setAttribute('href', engine.playing ? '#i-pause' : '#i-play');
+  setIcon($('play'), engine.playing ? 'pause' : 'play');
   void keepAwake();
 }
 
@@ -796,6 +952,12 @@ trigger($('open-library'), 'library');
 trigger($('open-beat'), 'tempo', () => { selected = track?.tempo ? sectionAt(track.tempo, engine.position) : 0; renderTempo(); });
 trigger($('open-volume'), 'volume');
 
+for (const name of TABS) on(`tab-${name}`, () => showTab(name));
+on('detect-lyrics', () => void findLyrics());
+on('redo-lyrics', () => void findLyrics());
+on('cancel-lyrics', () => listening?.abort.abort());
+on('add-line', addLine);
+$('language').append(...LANGUAGES.map((l) => new Option(languageName(l), l)));
 on('separate', () => void separateTrack());
 on('cancel-separation', () => separation?.abort.abort());
 on('remove-stems', () => {
@@ -830,9 +992,9 @@ on('listen', async () => {
   if (!engine.playing) await togglePlay();
 });
 on('later', () => editTempo((m) => nudge(m, selected, 0.01)));
-for (const b of document.querySelectorAll('.add-change')) b.addEventListener('click', addChangeHere);
+on('add-change', addChangeHere);
 on('add-mark', addMark);
-for (const b of document.querySelectorAll<HTMLElement>('.snap')) b.onclick = toggleSnap;
+on('snap', toggleSnap);
 input('rate').oninput = () => setPercent(input('rate').valueAsNumber);
 input('target-bpm').onchange = () => {
   const bpm = songBpm(), wanted = input('target-bpm').valueAsNumber;
@@ -995,6 +1157,7 @@ addEventListener('pagehide', flush);
     overview.draw(s, colors);
     $('time').textContent = format(s.position);
     followMark(s.position);
+    followLyrics(s.position);
     followSection(s.position);
   }
   requestAnimationFrame(frame);

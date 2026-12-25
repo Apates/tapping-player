@@ -149,7 +149,7 @@ export class Waveform {
 
     if (s.loop) {
       g.globalAlpha = 0.24;
-      g.fillStyle = colors.loop!;
+      g.fillStyle = colors.accent!;
       g.fillRect(x(s.loop.start), top, x(s.loop.end) - x(s.loop.start), h - top);
       g.globalAlpha = 1;
     }
@@ -177,7 +177,7 @@ export class Waveform {
     }
 
     if (s.loop) {
-      g.fillStyle = colors.loop!;
+      g.fillStyle = colors.accent!;
       for (const [t, end] of [[s.loop.start, false], [s.loop.end, true]] as const) {
         g.fillRect(x(t) - line / 2, top, line, h - top);
         if (scrolling) {

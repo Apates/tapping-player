@@ -1,6 +1,7 @@
 import type { TempoMap } from './beats.ts';
 import type { Loop } from './transport.ts';
 import type { Stem } from './stems.ts';
+import type { LyricLine } from './lyrics.ts';
 
 export interface Checkpoint { id: string; name: string; time: number }
 
@@ -16,6 +17,7 @@ export interface Track {
   rate: number;
   /** Settings of the stems, if there are any; their audio is stored separately. */
   stems?: Stem[];
+  lyrics?: LyricLine[];
 }
 
 const wrap = <T>(r: IDBRequest<T>) => new Promise<T>((ok, fail) => {
