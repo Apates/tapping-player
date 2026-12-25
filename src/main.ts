@@ -1,7 +1,7 @@
 import { Engine } from './engine.ts';
 import {
   addChange, describe, firstBar, gridFor, layOut, METRES, metre, moveStart, nearestIndex, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre,
-  shiftBeats,
+  shiftBeats, withTempo,
   type TempoMap,
 } from './beats.ts';
 import { ENOUGH_TAPS, PAUSE, readable, Taps } from './tap.ts';
@@ -175,6 +175,8 @@ async function importFiles(files: File[]) {
 }
 
 async function open(next: Track, decoded?: AudioBuffer) {
+  // An answer that was only being tried out does not count.
+  if (untried) untried.track.tempo = untried.tempo;
   flush();
   const id = ++loadId;
   ask(null);
@@ -382,40 +384,57 @@ async function exportTrack() {
 /** What the user told the detection about the current track so far. */
 let hints: Hints = {};
 const asked = new Set<Topic>();
+/** Ask about everything, as none of the detection's answers were right. */
+let thorough = false;
+
+/** Note value of a beat, if the user chose the metre. */
+let unit = 4;
+
+async function analyse(audio: NonNullable<typeof mono>, known: Hints): Promise<AnalysisResult> {
+  const worker = new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module' });
+  try {
+    return await new Promise((ok, fail) => {
+      worker.onmessage = (e) => ok(e.data);
+      worker.onerror = (e) => fail(new Error(e.message));
+      worker.postMessage({ ...audio, hints: known });
+    });
+  } finally {
+    worker.terminate();
+  }
+}
+
+function tempoFrom({ sections, beats: tracked }: AnalysisResult, { bpm: wanted }: Hints): TempoMap {
+  const map: TempoMap = {
+    sections: sections.length
+      ? sections.map(({ start, pickup, bpm, beatsPerBar, steady }) => ({ start, pickup, bpm, beatsPerBar, unit, tracked: !steady }))
+      : [{ start: 0, bpm: 120, beatsPerBar: 4, unit, tracked: false }],
+    tracked,
+    edited: false,
+  };
+  return wanted ? withTempo(map, wanted) : map;
+}
 
 /** Detects from scratch, or again with the answers given so far. */
 async function detect(answered = false) {
   if (!mono || !track) return;
-  if (!answered) { hints = {}; asked.clear(); }
+  if (!answered) { hints = {}; asked.clear(); thorough = false; unit = 4; }
   ask(null);
   const target = track;
   status('Detecting tempo…');
   $('detect').disabled = true;
-  const worker = new Worker(new URL('./analysis.worker.ts', import.meta.url), { type: 'module' });
   try {
-    const result = await new Promise<AnalysisResult>((ok, fail) => {
-      worker.onmessage = (e) => ok(e.data);
-      worker.onerror = (e) => fail(new Error(e.message));
-      worker.postMessage({ ...mono, hints });
-    });
-    const { sections } = result;
-    target.tempo = {
-      sections: sections.length
-        ? sections.map(({ start, pickup, bpm, beatsPerBar, steady }) => ({ start, pickup, bpm, beatsPerBar, unit: 4, tracked: !steady }))
-        : [{ start: 0, bpm: 120, beatsPerBar: 4, unit: 4, tracked: false }],
-      tracked: result.beats,
-      edited: false,
-    };
+    const known = hints;
+    const result = await analyse(mono, known);
+    target.tempo = tempoFrom(result, known);
     if (target !== track) { await saveTrack(target); return; }
     selected = 0;
-    status(sections.length ? '' : 'No clear beat found. Set the tempo by hand or tap along.');
+    status(result.sections.length ? '' : 'No clear beat found. Set the tempo by hand or tap along.');
     applyTempo();
     save();
-    ask(nextQuestion(result, asked), result);
+    ask(nextQuestion(result, asked, thorough), result);
   } catch (e) {
     if (target === track) status(`Tempo detection failed: ${(e as Error).message}`, true);
   } finally {
-    worker.terminate();
     $('detect').disabled = false;
   }
 }
@@ -425,31 +444,160 @@ function ask(question: Question | null, result?: AnalysisResult) {
   glide(document.querySelector('.lists')!, () => showQuestion(question, result));
 }
 
+/** Tempo from before an answer was tried out, to return to if none gets confirmed. */
+let untried: { track: Track; tempo: TempoMap } | null = null;
+/** Changes with every question, so that work for an earlier one can tell it is late. */
+let questionId = 0;
+
 function showQuestion(question: Question | null, result?: AnalysisResult) {
+  questionId++;
+  untried = null;
   $('ask').hidden = !question;
   if (!question || !result) return;
-  const button = (label: string, run: () => void) => {
-    const b = document.createElement('button');
-    b.textContent = label;
-    b.onclick = run;
-    return b;
+  const { topic } = question;
+  const next = (latest = result) => { asked.add(topic); ask(nextQuestion(latest, asked, thorough), latest); };
+  const answer = (more: Hints) => {
+    asked.add(topic);
+    hints = { ...hints, ...more };
+    void detect(true);
   };
-  const next = () => { asked.add(question.topic); ask(nextQuestion(result, asked), result); };
+  const compared = topic === 'tempo' || topic === 'metre';
   $('ask-text').textContent = question.text;
-  $('ask-skip').hidden = question.topic === 'one';
-  $('ask-skip').onclick = next;
-  $('answers').replaceChildren(...(question.topic === 'one'
+  $('listen').hidden = compared;
+  $('ask-skip').hidden = topic !== 'change';
+  $('ask-skip').textContent = 'Not sure';
+  $('ask-skip').onclick = () => next();
+  if (compared) { compare(question, result, next, answer); return; }
+  $('answers').replaceChildren(...(topic === 'one'
     ? [
-      button('− 1 beat', () => shiftBar(0, -1)),
-      button('+ 1 beat', () => shiftBar(0, 1)),
-      button('Yes, it fits', next),
+      button('− beat', () => shiftBar(0, -1)),
+      button('− 10 ms', () => editTempo((m) => nudge(m, 0, -0.01), true)),
+      button('+ 10 ms', () => editTempo((m) => nudge(m, 0, 0.01), true)),
+      button('+ beat', () => shiftBar(0, 1)),
+      button('Confirm', () => next(), 'primary wide'),
     ]
-    : question.answers.map(({ label, hints: more }) => button(label, () => {
-      if (!Object.keys(more).length) { next(); return; }
-      asked.add(question.topic);
-      hints = { ...hints, ...more };
-      void detect(true);
-    }))));
+    : question.answers.map(({ label, hints: more }) => button(label, () => (Object.keys(more).length ? answer(more) : next())))));
+}
+
+function button(label: string, run: () => void, style = '') {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.className = style;
+  b.onclick = run;
+  return b;
+}
+
+/** Lets the user hear the click for each answer before confirming one, or give another. */
+function compare({ topic, answers }: Question, result: AnalysisResult, next: (latest: AnalysisResult) => void, answer: (more: Hints) => void) {
+  const id = questionId, target = track!, audio = mono!, before = target.tempo!, known = hints;
+  // Worked out one after another in advance, as each may take seconds on a phone.
+  let queue: Promise<unknown> = Promise.resolve();
+  const results = answers.map(({ hints: more, detected }) => {
+    if (detected) return Promise.resolve(result);
+    const found = queue.then(() => {
+      if (id !== questionId) throw new Error('No longer needed');
+      return analyse(audio, { ...known, ...more });
+    });
+    queue = found.catch(() => {});
+    return found;
+  });
+  let choice = answers.findIndex((a) => a.detected), heard = result;
+  const mark = () => options.forEach((b, i) => b.setAttribute('aria-pressed', String(i === choice)));
+  const options = answers.map(({ label, detected, hints: more }, i) => button(label, async () => {
+    choice = i;
+    mark();
+    confirm.disabled = true;
+    // Silent until this answer's click is known. Playback must start right away, while the press permits it.
+    engine.setBeats([], new Set());
+    void listen();
+    try {
+      const found = await results[i]!;
+      if (id !== questionId || choice !== i) return;
+      heard = found;
+      untried ??= { track: target, tempo: before };
+      target.tempo = detected ? before : tempoFrom(found, { ...known, ...more });
+      selected = 0;
+      applyTempo();
+      confirm.disabled = false;
+    } catch (e) {
+      if (id !== questionId || choice !== i) return;
+      applyTempo();
+      status(`Could not try this out: ${(e as Error).message}`, true);
+    }
+  }));
+  const confirm = button('Confirm', () => {
+    hints = { ...known, ...answers[choice]!.hints };
+    save();
+    next(heard);
+  }, 'primary');
+  const none = button('None of these', () => {
+    const own = (more: Hints) => { thorough = true; answer(more); };
+    $('ask-text').textContent = topic === 'tempo' ? 'Enter the tempo, or tap along.' : 'Choose the metre.';
+    $('answers').replaceChildren(topic === 'tempo' ? ownTempo((bpm) => own({ bpm })) : ownMetre((beatsPerBar) => own({ ...answers[0]!.hints, beatsPerBar })));
+    $('ask-skip').textContent = 'Back';
+    $('ask-skip').hidden = false;
+    $('ask-skip').onclick = show;
+  });
+  const show = () => {
+    $('ask-text').textContent = text;
+    $('ask-skip').hidden = true;
+    const actions = document.createElement('div');
+    actions.append(none, confirm);
+    $('answers').replaceChildren(...options, actions);
+  };
+  const text = $('ask-text').textContent!;
+  mark();
+  show();
+}
+
+async function listen() {
+  setClick(true);
+  if (!engine.playing) await togglePlay();
+}
+
+/** Runs at the moment a button is pressed; a click only follows once it is let go. */
+function onPress(button: HTMLElement, run: (event: Event) => void) {
+  button.addEventListener('pointerdown', run);
+  button.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.repeat) run(e); });
+  return button;
+}
+
+/** Entering or tapping a tempo that is not among the answers. */
+function ownTempo(use: (bpm: number) => void) {
+  const form = document.createElement('form');
+  form.innerHTML = '<input type="number" min="20" max="400" step="any" inputmode="decimal" placeholder="BPM" aria-label="BPM" required><button type="button">Tap</button><button>Use</button>';
+  const [field, tapping] = form.elements as unknown as [HTMLInputElement, HTMLButtonElement];
+  const own = new Taps();
+  let last = engine.rate;
+  onPress(tapping, (e) => {
+    // The click of a wrong tempo would only get in the way.
+    setClick(false);
+    const rate = engine.playing ? engine.rate : 1;
+    if (rate !== last) own.clear();
+    last = rate;
+    const result = own.add(e.timeStamp / 1000);
+    tapping.textContent = result ? 'Tap' : `Tap ${own.count}/${ENOUGH_TAPS}`;
+    if (result) field.value = String(readable(60 / result.period / rate, result.error / rate));
+  });
+  form.onsubmit = (e) => { e.preventDefault(); use(field.valueAsNumber); };
+  return form;
+}
+
+/** Choosing a metre that is not among the answers. */
+function ownMetre(use: (beatsPerBar: number) => void) {
+  const form = document.createElement('form');
+  const list = document.createElement('select');
+  list.setAttribute('aria-label', 'Metre');
+  list.append(...METRES.map((m) => new Option(m)));
+  const confirm = button('Use', () => {});
+  form.append(list, confirm);
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    const [beatsPerBar, note] = list.value.split('/').map(Number) as [number, number];
+    unit = note;
+    use(beatsPerBar);
+  };
+  return form;
 }
 
 function shiftBar(index: number, count: number) {
@@ -983,14 +1131,14 @@ renderTap();
 $('tap').addEventListener('pointerdown', tap);
 $('tap').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.repeat) tap(e); });
 on('detect', () => {
-  if (!track?.tempo?.edited || confirm('Detect again? This replaces the tempo and metre of this track, including your changes.')) void detect();
+  if (!track?.tempo?.edited || confirm('Detect again? This replaces the tempo and metre of this track, including your changes.')) {
+    closePopover();
+    void detect();
+  }
 });
 on('earlier', () => editTempo((m) => nudge(m, selected, -0.01)));
 for (const b of document.querySelectorAll<HTMLElement>('[data-shift]')) b.onclick = () => shiftBar(selected, Number(b.dataset.shift));
-on('listen', async () => {
-  setClick(true);
-  if (!engine.playing) await togglePlay();
-});
+on('listen', () => void listen());
 on('later', () => editTempo((m) => nudge(m, selected, 0.01)));
 on('add-change', addChangeHere);
 on('add-mark', addMark);

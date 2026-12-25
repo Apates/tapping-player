@@ -7,7 +7,8 @@
 //! 4. Splitting the beats at such cuts and wherever else the tempo changes abruptly, then
 //!    letting the parts compete for the exact place of each cut.
 //! 5. Bending constant tempi where the musicians sway around them.
-//! 6. Bar length and bar starts within each part, again allowing changes.
+//! 6. Where all notes are equally loud, choosing the beats among them by the bars they form.
+//! 7. Bar length and bar starts within each part, again allowing changes.
 
 use std::f32::consts::PI;
 
@@ -180,6 +181,11 @@ pub fn analyze_with(samples: &[f32], sample_rate: f32, hints: Hints) -> Analysis
     }
     let begin = |i: usize| if i == 0 { 0.0 } else { raw[i] };
     let end = |i: usize| if i < raw.len() { raw[i] } else { duration };
+    for (from, to, grid) in &mut joined {
+        if let Some(grid) = grid {
+            *grid = realign(&signal, *grid, begin(*from), end(*to), hints.bpm.is_none());
+        }
+    }
     // Parts of one recording usually share their metre, so all of them have a say in it.
     let usual = (joined.len() > 1).then(|| {
         let mut votes = [0.0f32; 8];
@@ -205,6 +211,9 @@ pub fn analyze_with(samples: &[f32], sample_rate: f32, hints: Hints) -> Analysis
 /// Share of the tracked beats a constant tempo must explain to be believed.
 const SAME_TEMPO: f32 = 0.75;
 
+/// How far off a tempo given by the listener may be, as they may have tapped it.
+const TOLD: f64 = 0.04;
+
 /// Beat period and the time of one beat.
 type Grid = (f64, f64);
 
@@ -219,7 +228,11 @@ fn steady_grid(signal: &Signal, raw: &[f64], weights: &[f64], begin: f64, end: f
     }
     (period, phase) = round_tempo(signal, period, phase, raw[0], raw[raw.len() - 1]);
     Some(match bpm {
-        Some(bpm) => recount(signal, (period, phase), 60.0 / bpm, begin, end),
+        Some(bpm) => {
+            let grid = recount(signal, (period, phase), 60.0 / bpm, begin, end);
+            // Where no related tempo is the one the listener counts, the tracker was wrong altogether.
+            if (grid.0 * bpm / 60.0 - 1.0).abs() < TOLD { grid } else { grid_near(signal, 60.0 / bpm, (period, phase), begin, end) }
+        }
         None => regroup(signal, period, phase, begin, end),
     })
 }
@@ -457,11 +470,7 @@ fn shared_grid(signal: &Signal, parts: &[(f64, f64, Grid)]) -> Option<Grid> {
         .collect();
     let most = shared.iter().fold(0.0f32, |m, s| m.max(s.1));
     // Of those, the one whose beats fill whole bars.
-    let bars = |g: Grid| {
-        let beats = regular(g.0, g.1, begin, end);
-        Accents::new(signal, &beats).fits(0, beats.len()).into_iter().map(|f| f.1).fold(f32::MIN, f32::max)
-    };
-    let fitting = shared.into_iter().filter(|s| s.1 > 0.8 * most).map(|(g, _)| (bars(g), g));
+    let fitting = shared.into_iter().filter(|s| s.1 > 0.8 * most).map(|(g, _)| (best_fit(signal, g, begin, end), g));
     fitting.max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, g)| g)
 }
 
@@ -600,6 +609,85 @@ fn recount(signal: &Signal, (period, phase): Grid, wanted: f64, begin: f64, end:
     (counted, units[best].rem_euclid(counted))
 }
 
+/// The grid that hits the most onsets at the given period, or at a similar one if that hits
+/// about as many as the grid `tracked`, and thus is a real pulse of this music.
+fn grid_near(signal: &Signal, wanted: f64, tracked: Grid, begin: f64, end: f64) -> Grid {
+    let step = 0.015 * wanted / (end - begin);
+    let reach = (TOLD * wanted / step) as i64;
+    let hits = |(period, phase): Grid| {
+        let beats = regular(period, phase, begin, end);
+        beats.iter().map(|&t| onset_at(signal, t, 0.01).min(4.0)).sum::<f32>() / beats.len().max(1) as f32
+    };
+    let best_at = |period: f64| {
+        let phases = (0..(period / 0.01) as usize).map(|k| begin + k as f64 * 0.01);
+        phases.map(|p| (hits((period, p)), (period, p))).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+    };
+    let found = (-reach..=reach).map(|i| best_at(wanted + i as f64 * step)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    if found.0 < SAME_TEMPO * hits(tracked) {
+        return best_at(wanted).1;
+    }
+    round_tempo(signal, found.1.0, found.1.1, begin, end)
+}
+
+/// How well the beats of a grid fill bars of any length.
+fn best_fit(signal: &Signal, (period, phase): Grid, begin: f64, end: f64) -> f32 {
+    let beats = regular(period, phase, begin, end);
+    Accents::new(signal, &beats).fits(0, beats.len()).into_iter().map(|f| f.1).fold(f32::MIN, f32::max)
+}
+
+/// Where the notes between the beats are as loud as those on them, as in running sixteenths,
+/// onsets do not tell which of them are the beats. The chords and the bass do: only the right
+/// beats fill bars that begin with a change. With `any_tempo`, half the tempo is considered, too.
+fn realign(signal: &Signal, (period, phase): Grid, begin: f64, end: f64, any_tempo: bool) -> Grid {
+    /// Loudness of notes, compared to the beats, from which on they could be beats themselves.
+    const EVEN: f32 = 0.6;
+    /// How much better another reading must fit.
+    const BETTER: f32 = 0.4;
+    /// The same for merely counting the same beats half as fast, on top.
+    const SLOWER: f32 = 0.3;
+    const ANCHORED: f32 = 0.5;
+    /// Above this many BPM, the beat may really be half as fast.
+    const FAST: f64 = 125.0;
+    const ENOUGH: usize = 32;
+    let beats = regular(period, phase, begin, end);
+    if beats.len() < ENOUGH {
+        return (period, phase);
+    }
+    let level = |place: f64| {
+        beats.iter().map(|t| onset_at(signal, t + place * period, 0.035 * period).min(4.0)).sum::<f32>() / beats.len() as f32
+    };
+    let loudest = |places: &[f64]| places.iter().map(|&p| level(p)).fold(0.0, f32::max);
+    let own = level(0.0);
+    // Swing has a backbeat to go by, which is dealt with elsewhere.
+    let swung = loudest(&[1.0 / 6.0, 1.0 / 3.0, 2.0 / 3.0, 5.0 / 6.0]);
+    if swung > 0.3 * own && swung > 1.4 * loudest(&[0.25, 0.75]) {
+        return (period, phase);
+    }
+    let places: Vec<f64> = [0.25, 0.5, 0.75].into_iter().filter(|&p| level(p) >= EVEN * own).collect();
+    if places.is_empty() {
+        return (period, phase);
+    }
+    let mut candidates: Vec<Grid> = [0.0].into_iter().chain(places).map(|p| (period, phase + p * period)).collect();
+    if any_tempo && 60.0 / period > FAST && beats.len() >= 2 * ENOUGH {
+        let slow: Vec<Grid> = candidates.iter().flat_map(|g| [g.1, g.1 + period].map(|p| (2.0 * period, p))).collect();
+        candidates.extend(slow);
+    }
+    let score = |&(step, start): &Grid| {
+        let beats = regular(step, start, begin, end);
+        // Chords take a while to recognise, so they hardly tell a note from the next. Attacks do.
+        let accents = Accents::weighted(signal, &beats, [0.6, 1.0, 0.4]);
+        let fit = accents.fits(0, beats.len()).into_iter().map(|f| f.1).fold(f32::MIN, f32::max);
+        // A recording cut to the music tells where its beats are, if not by pure chance.
+        let anchored = begin == 0.0 && starts_on_beat(signal, step, start.rem_euclid(step), 1);
+        // Other beats need a good reason, and dropping every other one of the same beats a better one.
+        let kept = ((start - phase) / period).fract().abs() < 0.01;
+        let bonus = if step == period && kept { BETTER } else if kept { -SLOWER } else { 0.0 };
+        fit + bonus + if anchored { ANCHORED } else { 0.0 }
+    };
+    let (_, (step, start)) = candidates.iter().map(|g| (score(g), *g)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    (step, start.rem_euclid(step))
+}
+
 /// Another tempo at which listeners might count this music, if the choice was a close one.
 fn other_tempo(signal: &Signal, raw: &[f64], (period, phase): Grid, bar: usize, end: f64) -> Option<f64> {
     /// Differences in repetition that do not settle the matter.
@@ -631,7 +719,10 @@ fn other_tempo(signal: &Signal, raw: &[f64], (period, phase): Grid, bar: usize, 
     if bpm > 125.0 && bar % 2 == 0 {
         // Counting half as fast is natural if every other beat is weak.
         let (even, odd) = (strength(2.0 * period, 0.0), strength(2.0 * period, period));
-        return (even.min(odd) < 0.6 * even.max(odd)).then_some(bpm / 2.0);
+        // So it is if bars become much more distinct that way.
+        let fit = |step: f64, offset: f64| best_fit(signal, (step, (phase + offset) % step), 0.0, end);
+        let distinct = || fit(2.0 * period, 0.0).max(fit(2.0 * period, period)) > fit(period, 0.0) + CLOSE;
+        return (even.min(odd) < 0.6 * even.max(odd) || distinct()).then_some(bpm / 2.0);
     }
     (bpm < 80.0 && strength(period, period / 2.0) > 0.3 * strength(period, 0.0)).then_some(bpm * 2.0)
 }
@@ -849,6 +940,12 @@ struct Accents {
 
 impl Accents {
     fn new(signal: &Signal, beats: &[f64]) -> Self {
+        // Loudness counts for less: the off-beats 2 and 4 are often the loudest.
+        Self::weighted(signal, beats, [1.0, 0.8, 0.3])
+    }
+
+    /// With weights for changes of chord, bass and loudness.
+    fn weighted(signal: &Signal, beats: &[f64], weights: [f32; 3]) -> Self {
         let Signal { mono, rate, env, bass, frame_rate, .. } = signal;
         let reach = (0.04 * frame_rate) as usize;
         let peak = |e: &[f32], t: f64| {
@@ -861,11 +958,10 @@ impl Accents {
             .map(|i| if i == 0 { 0.0 } else { distance(&chroma[i - 1], &chroma[i]) })
             .collect();
         let onsets: Vec<f32> = beats.iter().map(|&t| peak(env, t)).collect();
-        // Loudness counts for less: the off-beats 2 and 4 are often the loudest.
         let features = [
-            (1.0, standardise(harmony)),
-            (0.8, standardise(beats.iter().map(|&t| peak(bass, t)).collect())),
-            (0.3, standardise(onsets.clone())),
+            (weights[0], standardise(harmony)),
+            (weights[1], standardise(beats.iter().map(|&t| peak(bass, t)).collect())),
+            (weights[2], standardise(onsets.clone())),
         ];
         let total: f32 = features.iter().map(|f| f.0).sum();
         let mix = (0..beats.len())
@@ -2007,6 +2103,56 @@ mod tests {
             println!("triplets {bpm}: {:.2?}", a.sections);
             assert!(a.sections.len() == 1 && (a.sections[0].bpm - bpm).abs() < 0.05);
         }
+    }
+
+    /// Equally loud sixteenths throughout; only bass and chords, changing with each bar, tell the beat.
+    fn sixteenths(bpm: f64, bars: usize, lead: f64) -> Vec<f32> {
+        let sr = 22_050.0f32;
+        let unit = 15.0 / bpm;
+        let mut out = vec![0.0f32; ((lead + bars as f64 * 16.0 * unit) * sr as f64) as usize];
+        for i in 0..bars * 16 {
+            let start = ((lead + i as f64 * unit) * sr as f64) as usize;
+            let root = [220.0, 174.6, 261.6, 196.0][i / 16 % 4];
+            let tone = root * [1.0, 1.5, 1.26, 2.0, 1.5, 1.0, 2.0, 1.26, 1.5, 1.26, 1.0, 1.26, 2.0, 1.5, 1.26, 1.0][i % 16];
+            for k in 0..(unit * sr as f64) as usize {
+                let t = k as f32 / sr;
+                if let Some(v) = out.get_mut(start + k) {
+                    *v += (2.0 * PI * tone * t).sin() * 0.4 * (-t * 14.0).exp() * (t * 400.0).min(1.0);
+                    // A quiet chord held through the bar.
+                    let held = start as f32 / sr + t;
+                    *v += [1.0, 1.26, 1.5].iter().map(|r| (2.0 * PI * root * r * held).sin()).sum::<f32>() * 0.05;
+                    if i % 16 == 0 {
+                        *v += (2.0 * PI * root / 4.0 * t).sin() * 0.4 * (-t * 6.0).exp();
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn running_sixteenths_are_counted_from_the_chords() {
+        for (bpm, lead) in [(90.0, 0.0), (90.0, 0.41), (84.0, 0.23), (100.0, 0.5)] {
+            let a = analyze(&sixteenths(bpm, 20, lead), 22_050.0);
+            println!("sixteenths {bpm}: {:.2?}", a.sections);
+            let [s] = &a.sections[..] else { panic!("{bpm}: {} sections", a.sections.len()) };
+            assert!((s.bpm - bpm).abs() < 0.1 && s.bar == 4, "{bpm}: {s:?}");
+            let bar = 240.0 / bpm;
+            let off = (s.start - lead + bar / 2.0).rem_euclid(bar) - bar / 2.0;
+            assert!(off.abs() < 0.03, "{bpm}: off by {off}");
+        }
+    }
+
+    #[test]
+    fn a_tempo_from_the_listener_is_used_even_if_unrelated() {
+        let samples = band(22_050.0, &steady(90.0, 0.3, 40.0));
+        // Not something to be found in this music, but the listener has the last word.
+        let hints = Hints { bpm: Some(103.0), ..Hints::default() };
+        let bpm = analyze_with(&samples, 22_050.0, hints).sections[0].bpm;
+        assert!((bpm - 103.0).abs() < 0.01, "{bpm}");
+        // Tapped roughly, it comes out exactly.
+        let hints = Hints { bpm: Some(91.7), ..Hints::default() };
+        assert_eq!(analyze_with(&samples, 22_050.0, hints).sections[0].bpm.round(), 90.0);
     }
 
     #[test]

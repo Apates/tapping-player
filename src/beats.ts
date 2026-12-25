@@ -151,6 +151,14 @@ export function shiftBeats(map: TempoMap, index: number, count: number): TempoMa
   return Math.abs(moved.sections[index]!.start - start) < 1e-6 ? moved : map;
 }
 
+/** Makes sure that a constant tempo given by the listener is used, whatever detection made of it. */
+export function withTempo(map: TempoMap, bpm: number): TempoMap {
+  const close = (m: TempoMap) => Math.abs(m.sections[0]!.bpm / bpm - 1) < 0.05;
+  if (map.sections.length !== 1 || close(map)) return map;
+  const related = ([2, 0.5] as const).map((f) => scaleTempo(map, 0, f)).find(close);
+  return { ...(related ?? setBpm(map, 0, bpm)), edited: map.edited };
+}
+
 /** Starts a new section, or returns the one already starting there. */
 export function addChange(map: TempoMap, time: number): { map: TempoMap; index: number } {
   const near = map.sections.findIndex((s) => Math.abs(s.start - time) < 0.25);
