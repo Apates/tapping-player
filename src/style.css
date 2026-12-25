@@ -126,7 +126,21 @@ body:has(.pop.above:not([hidden])) #toast { top: calc(8px + env(safe-area-inset-
 
 .fader { display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .fader input { width: 44px; height: 170px; writing-mode: vertical-lr; direction: rtl; }
-#volume > div { display: flex; gap: 14px; }
+#volume { width: 308px; }
+#volume .faders { display: flex; justify-content: center; gap: 40px; }
+#volume p { margin: 2px 0 0; color: var(--muted); font-size: .9rem; }
+#volume .wide, #library .wide { margin-top: 8px; }
+#volume .button { min-height: 44px; background: #38434c; }
+#volume progress { width: 100%; margin-top: 8px; accent-color: var(--accent); }
+#stem-list { list-style: none; }
+#stem-list li { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+#stem-list button { flex: none; padding: 0 10px; }
+#stem-list .mute { width: 92px; justify-content: flex-start; }
+#stem-list .mute span { overflow: hidden; text-overflow: ellipsis; }
+#stem-list .mute[aria-pressed=true] { color: var(--muted); text-decoration: line-through; }
+#stem-list .solo[aria-pressed=true] { background: var(--loop); color: #06201c; }
+#stem-list input { flex: 1; min-width: 0; }
+#stem-list .silent input { opacity: .4; }
 
 #speed { width: 308px; }
 .stepper { display: flex; align-items: center; justify-content: space-between; gap: 10px; }

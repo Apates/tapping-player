@@ -1,6 +1,6 @@
 # Tapping Player
 
-Installable web app for practising with your own recordings: tempo without pitch change, loops, checkpoints, and a click that follows detected beats. Audio stays on the device.
+Installable web app for practising with your own recordings: tempo without pitch change, loops, checkpoints, and a click that follows detected beats, and stems to mute or solo. Audio stays on the device.
 
     npm install
     rustup target add wasm32-unknown-unknown
@@ -12,12 +12,21 @@ Shortcuts: Space play/pause, ←/→ 5 s, L loop current part, M checkpoint, C c
 
 Checkpoints and tempo changes can be dragged in the waveform: the wide handle at the top snaps to beats, the narrow one at the bottom moves freely. Holding Shift while dragging these or a loop edge also turns off snapping.
 
+## Stems
+The volume window splits a track into drums, bass, vocals and the rest, or takes stem files made elsewhere. Separation runs in the browser: with WebGPU if there is any, otherwise on the processor, which takes longer than the track itself. The network (about 170 MB) is downloaded from Hugging Face on first use and kept.
+
+Phones may lack the memory to separate. "Export current track" in the track list writes one file with recording, stems, checkpoints and tempo; add that file on the phone.
+
 ## Layout
 - `dsp/` Rust detection of tempo, beats, bar length and bar start, compiled to WASM and run in a worker
 - `src/transport.ts` maps the audio clock to track position; clicks and display both use it
 - `src/popover.ts` windows that open from buttons
 - `src/engine.ts` playback and click scheduling
+- `src/demucs.ts` spectrograms and segments around the separation network, `src/separate.worker.ts` running it, `src/ogg.ts` and `src/encode.worker.ts` saving the result
+- `src/stems.worklet.js` mixes stems inside the stretcher's worklet; `src/stems.ts` everything else about them; `src/practice.ts` export file
 - `src/beats.ts` tempo map (sections with their own tempo and metre) and its editing; `src/questions.ts` what to ask when detection is unsure; `src/store.ts` IndexedDB; `src/waveform.ts` drawing
 
 ## Credits
 Time stretching by [Signalsmith Stretch](https://signalsmith-audio.co.uk/code/stretch/) (MIT).
+
+Stem separation by [Demucs](https://github.com/facebookresearch/demucs) (code: MIT), using [this ONNX conversion](https://huggingface.co/webnn/stem-separator), run by [ONNX Runtime](https://onnxruntime.ai) (MIT). The licence of the trained weights is [not clearly stated](https://huggingface.co/adefossez/HTDemucs/discussions/1) and may exclude commercial use; they are not part of this repository.

@@ -7,8 +7,10 @@ import {
 import { ENOUGH_TAPS, PAUSE, readable, Taps } from './tap.ts';
 import { closePopover, openPopover, trigger } from './popover.ts';
 import { computePeaks, Waveform, type DragMode, type Handle, type Scene } from './waveform.ts';
-import { addTrack, deleteTrack, listTracks, loadAudio, saveTrack, type Checkpoint, type Track } from './store.ts';
+import { addTrack, deleteTrack, listTracks, loadAudio, loadStems, saveStems, saveTrack, type Checkpoint, type Track } from './store.ts';
 import { nextQuestion, type Question, type Topic } from './questions.ts';
+import { decodeStems, gains, hasGpu, MAX_MINUTES, MAX_STEMS, nameFromFile, newStem, separateStems, type StemFile } from './stems.ts';
+import { isZip, pack, unpack } from './practice.ts';
 import type { AnalysisResult, Hints } from './analysis.worker.ts';
 
 const $ = <T extends HTMLElement = HTMLButtonElement>(id: string) => document.getElementById(id) as T;
@@ -26,6 +28,8 @@ const colors = Object.fromEntries(['text', 'muted', 'accent', 'wave', 'loop', 'm
 let track: Track | null = null;
 let peaks: Float32Array = new Float32Array();
 let mono: { samples: Float32Array; sampleRate: number } | null = null;
+/** The recording as decoded, needed to separate it. Not kept along with stems, as both together take much memory. */
+let recording: AudioBuffer | null = null;
 let beats: number[] = [];
 let accents = new Set<number>();
 let clickOn = false;
@@ -76,6 +80,7 @@ async function refreshLibrary() {
   $('title').textContent = track?.name ?? 'Tapping Player';
   $('open-library').hidden = !all.length;
   $('empty').hidden = all.length > 0;
+  $('export').hidden = !track;
   return all;
 }
 
@@ -88,12 +93,13 @@ async function choose(id: string) {
 
 async function removeTrack(t: Track) {
   if (!confirm(`Delete "${t.name}" with its loop and checkpoints?`)) return;
+  if (separation?.id === t.id) separation.abort.abort();
   if (t.id === track?.id) {
     engine.pause();
     updatePlay();
     clearTimeout(saveTimer);
     unsaved = null;
-    track = null;
+    track = recording = null;
     $('player').hidden = true;
   }
   await deleteTrack(t.id);
@@ -131,17 +137,22 @@ async function importFiles(files: File[]) {
   let first: Track | null = null;
   const problems: string[] = [];
   for (const file of files) {
-    const t: Track = {
+    let t: Track = {
       id: Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join(''),
       name: file.name.replace(/\.[^.]+$/, ''), added: Date.now(),
       tempo: null, checkpoints: [], loop: null, loopFrom: null, rate: 1,
     };
     try {
       status(`Adding ${file.name}…`);
-      const data = await file.arrayBuffer();
+      let data = await file.arrayBuffer(), stems: ArrayBuffer[] = [];
+      if (isZip(data)) {
+        const packed = unpack(data);
+        t = { id: t.id, added: t.added, ...packed.settings };
+        ({ audio: data, stems } = packed);
+      }
       // Refuse unreadable files before they reach the library. Decoding consumes its input, hence the copy.
       const audio = await engine.ctx.decodeAudioData(data.slice(0));
-      await addTrack(t, data);
+      await addTrack(t, data, stems);
       if (!first) { first = t; await open(t, audio); }
     } catch (e) {
       problems.push(e instanceof DOMException && e.name === 'QuotaExceededError'
@@ -166,9 +177,16 @@ async function open(next: Track, decoded?: AudioBuffer) {
   try {
     const audio = decoded ?? await engine.ctx.decodeAudioData(await loadAudio(next.id));
     if (id !== loadId) return;
-    await engine.load(audio);
+    const stems = next.stems && await decodeStems(engine.ctx, await loadStems(next.id), audio.length).catch(() => null);
+    if (id !== loadId) return;
+    // Settings without readable audio are of no use.
+    const broken = !!next.stems && stems?.length !== next.stems.length * 2;
+    if (broken) delete next.stems;
+    await engine.load(audio, broken ? null : stems ?? null);
     if (id !== loadId) return;
     track = next;
+    recording = track.stems ? null : audio;
+    renderStems();
     peaks = computePeaks(audio);
     mono = { samples: mixDown(audio), sampleRate: audio.sampleRate };
     engine.setRate(track.rate);
@@ -177,7 +195,7 @@ async function open(next: Track, decoded?: AudioBuffer) {
     engine.setLoop(track.loop);
     $('player').hidden = false;
     $('total').textContent = format(audio.duration);
-    status('');
+    status(broken ? 'The stems could not be read, so the recording is played instead.' : '', broken);
     selected = 0;
     applyTempo();
     renderMarks();
@@ -194,6 +212,155 @@ function mixDown(audio: AudioBuffer) {
     for (let i = 0; i < out.length; i++) out[i] = (out[i]! + right[i]!) / 2;
   }
   return out;
+}
+
+// --- Stems ---------------------------------------------------------------
+
+/** The separation in progress. It goes on when another track is opened. */
+let separation: { id: string; abort: AbortController; text: string; done: number } | null = null;
+
+function renderStems() {
+  const stems = track?.stems ?? [], busy = !!separation && separation.id === track?.id;
+  $('stem-list').replaceChildren(...stems.map((stem, i) => {
+    const li = document.createElement('li');
+    const button = (className: string, text: string, label: string, run: () => void) => {
+      const b = document.createElement('button'), span = document.createElement('span');
+      b.className = className;
+      span.textContent = text;
+      b.append(span);
+      b.setAttribute('aria-label', label);
+      b.title = label;
+      b.onclick = () => { run(); applyStems(); save(); };
+      return b;
+    };
+    const slider = document.createElement('input');
+    Object.assign(slider, { type: 'range', min: '0', max: '100', value: String(stem.volume * 100) });
+    slider.setAttribute('aria-label', `Volume of ${stem.name}`);
+    slider.oninput = () => { stem.volume = slider.valueAsNumber / 100; applyStems(); save(); };
+    li.append(
+      button('mute', stem.name, `Mute ${stem.name}`, () => { stem.muted = !stem.muted; }),
+      slider,
+      button('solo', 'Solo', `Solo ${stem.name}`, () => { stem.solo = !stem.solo; }),
+    );
+    li.dataset.index = String(i);
+    return li;
+  }));
+  $('no-stems').hidden = stems.length > 0 || busy;
+  $('remove-stems').hidden = !stems.length;
+  $('separating').hidden = !busy;
+  if (busy) renderSeparation();
+  applyStems();
+}
+
+function renderSeparation() {
+  if (!separation || separation.id !== track?.id) return;
+  $('separating-text').textContent = separation.text;
+  $<HTMLProgressElement>('separating-bar').value = separation.done;
+}
+
+/** Makes the stems sound and look as they are set. */
+function applyStems() {
+  const stems = track?.stems ?? [], levels = gains(stems);
+  engine.setStemGains(levels);
+  [...$('stem-list').children].forEach((li, i) => {
+    li.classList.toggle('silent', !levels[i]);
+    li.querySelector('.mute')!.setAttribute('aria-pressed', String(stems[i]!.muted));
+    li.querySelector('.solo')!.setAttribute('aria-pressed', String(stems[i]!.solo));
+  });
+}
+
+/** Gives a track its stems, whether or not it is still open. Without any, the recording is played again. */
+async function setStems(id: string, files: StemFile[] | null) {
+  flush();
+  const target = track?.id === id ? track : (await listTracks()).find((t) => t.id === id);
+  if (!target) return;
+  const { stems: _, ...rest } = target;
+  await saveStems(files ? { ...rest, stems: files.map((f) => newStem(f.name)) } : rest, files && files.map((f) => f.data));
+  if (track !== target) return;
+  const audio = files ? null : await engine.ctx.decodeAudioData(await loadAudio(id));
+  const samples = files && await decodeStems(engine.ctx, files.map((f) => f.data), Math.round(engine.duration * engine.ctx.sampleRate));
+  if (track !== target) return;
+  await engine.setSource(audio, samples);
+  if (track !== target) return;
+  recording = audio;
+  if (files) target.stems = files.map((f) => newStem(f.name)); else delete target.stems;
+  // Anything changed meanwhile was saved without the stems.
+  save();
+  renderStems();
+}
+
+async function separateTrack() {
+  const t = track, audio = recording;
+  if (!t || !audio) return;
+  if (separation) { status('Another track is being separated. Please wait for it to finish.'); return; }
+  if (audio.duration > MAX_MINUTES * 60) { status(`Only recordings of up to ${MAX_MINUTES} minutes can be separated.`); return; }
+  const gpu = await hasGpu();
+  // The service worker isolates the page, but only from the second visit on.
+  if (!gpu && !crossOriginIsolated && navigator.serviceWorker?.controller) {
+    status('Please reload the app once first. Separating is much faster after that.');
+    return;
+  }
+  const phone = matchMedia('(pointer: coarse) and (hover: none)').matches;
+  if (!confirm([
+    gpu ? 'Separating takes a few minutes.' : 'This browser offers no graphics acceleration, so separating takes longer than the track itself.',
+    'The first time, about 170 MB are downloaded. Your recording stays on this device.',
+    ...(phone ? ['Phones may run out of memory. If so, separate on a computer and use "Export current track" there.'] : []),
+  ].join('\n\n'))) return;
+  if (separation || track !== t) return;
+  const job = separation = { id: t.id, abort: new AbortController(), text: 'Preparing…', done: 0 };
+  renderStems();
+  try {
+    const files = await separateStems(audio, (stage, done) => {
+      job.text = `${{ download: 'Loading the separator', separate: 'Separating', save: 'Saving' }[stage]}… ${Math.round(done * 100)}%`;
+      job.done = done;
+      renderSeparation();
+    }, job.abort.signal);
+    await setStems(t.id, files);
+    status(`${t.name} is separated. The stems are in the volume window.`);
+  } catch (e) {
+    if (!job.abort.signal.aborted) status(`Separating failed: ${(e as Error).message}`, true);
+  } finally {
+    separation = null;
+    renderStems();
+  }
+}
+
+async function useStemFiles(files: File[]) {
+  const t = track, audio = recording;
+  if (!t || !audio || !files.length) return;
+  if (files.length > MAX_STEMS) { status(`At most ${MAX_STEMS} stems can be used.`, true); return; }
+  status('Adding stems…');
+  try {
+    const stems: StemFile[] = [];
+    let differs = false;
+    for (const file of files) {
+      const data = await file.arrayBuffer();
+      const decoded = await engine.ctx.decodeAudioData(data.slice(0)).catch(() => { throw new Error(`${file.name} could not be opened.`); });
+      differs ||= Math.abs(decoded.duration - audio.duration) > 0.5;
+      stems.push({ name: nameFromFile(file.name), data });
+    }
+    await setStems(t.id, stems);
+    status(differs ? 'Stems added, but their length differs from the recording. They may not line up with the beats.' : 'Stems added.', differs);
+  } catch (e) {
+    status((e as Error).message, true);
+  }
+}
+
+async function exportTrack() {
+  const t = track;
+  if (!t) return;
+  flush();
+  status('Exporting…');
+  try {
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(pack(t, await loadAudio(t.id), t.stems ? await loadStems(t.id) : []));
+    link.download = `${t.name.replace(/[\\/:*?"<>|]/g, '_')}.practice.zip`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    status('Exported. Add this file on another device to practise there.');
+  } catch (e) {
+    status(`Could not export: ${(e as Error).message}`, true);
+  }
 }
 
 // --- Beats ---------------------------------------------------------------
@@ -629,6 +796,18 @@ trigger($('open-library'), 'library');
 trigger($('open-beat'), 'tempo', () => { selected = track?.tempo ? sectionAt(track.tempo, engine.position) : 0; renderTempo(); });
 trigger($('open-volume'), 'volume');
 
+on('separate', () => void separateTrack());
+on('cancel-separation', () => separation?.abort.abort());
+on('remove-stems', () => {
+  if (track && confirm('Remove the stems of this track? The recording stays.')) setStems(track.id, null).catch((e) => status(`Could not remove the stems: ${e.message}`, true));
+});
+on('export', () => { closePopover(); void exportTrack(); });
+input('stem-files').onchange = () => {
+  const files = [...input('stem-files').files!];
+  input('stem-files').value = '';
+  void useStemFiles(files);
+};
+
 on('back', () => engine.seek(engine.position - 5));
 on('forward', () => engine.seek(engine.position + 5));
 on('slower', () => setPercent(track!.rate * 100 - 5));
@@ -673,7 +852,7 @@ input('bpm').onchange = () => {
 };
 $('metre').append(...METRES.map((m) => new Option(m)));
 $<HTMLSelectElement>('metre').onchange = (e) => editTempo((m) => setMetre(m, selected, (e.target as HTMLSelectElement).value));
-for (const picker of document.querySelectorAll<HTMLInputElement>('input[type=file]')) {
+for (const picker of document.querySelectorAll<HTMLInputElement>('input[data-tracks]')) {
   picker.onchange = async () => {
     const files = [...picker.files!];
     picker.value = '';

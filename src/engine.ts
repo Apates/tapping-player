@@ -1,6 +1,7 @@
 import createStretch from 'signalsmith-stretch';
 // Loaded as an untouched file: minifying the worklet source would break it.
 import stretchUrl from '../node_modules/signalsmith-stretch/SignalsmithStretch.mjs?url';
+import stemsUrl from './stems.worklet.js?url&no-inline';
 import { clicksBetween, positionAt, type Loop, type Segment } from './transport.ts';
 
 createStretch.moduleUrl = stretchUrl;
@@ -39,18 +40,30 @@ export class Engine {
     setInterval(() => this.#pump(), 100);
   }
 
-  async load(audio: AudioBuffer) {
+  /** Loads a recording, to be played from its stems if there are any. */
+  async load(audio: AudioBuffer, stems: Int16Array<ArrayBuffer>[] | null) {
     this.pause();
     this.#node ??= await this.#createNode();
-    await this.#node.dropBuffers();
-    const channels = Array.from({ length: Math.min(2, audio.numberOfChannels) }, (_, c) => audio.getChannelData(c).slice());
-    await this.#node.addBuffers(channels, channels.map((c) => c.buffer));
+    await this.setSource(audio, stems);
     this.duration = audio.duration;
     this.#segment = { time: 0, position: 0, rate: this.#segment.rate, loop: null };
     this.#beats = [];
   }
 
+  /** Switches between recording and stems, also while playing. */
+  async setSource(audio: AudioBuffer | null, stems: Int16Array<ArrayBuffer>[] | null) {
+    const node = this.#node!;
+    const channels = stems ?? Array.from({ length: Math.min(2, audio!.numberOfChannels) }, (_, c) => audio!.getChannelData(c).slice());
+    // Sent together, so there is no audible gap.
+    await Promise.all([node.dropBuffers(), node.addBuffers(channels, channels.map((c) => c.buffer))]);
+  }
+
+  setStemGains(gains: number[]) {
+    gains.forEach((v, i) => this.#node?.parameters.get(`stem${i}`)?.setTargetAtTime(v, this.ctx.currentTime, 0.01));
+  }
+
   async #createNode() {
+    await this.ctx.audioWorklet.addModule(stemsUrl);
     // The unused input is required: without one the library's processor crashes while idle.
     const node = await createStretch(this.ctx, { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
     node.connect(this.#music);

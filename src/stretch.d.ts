@@ -3,7 +3,7 @@ interface StretchSchedule {
 }
 interface StretchNode extends AudioWorkletNode {
   schedule(s: StretchSchedule): Promise<unknown>;
-  addBuffers(channels: Float32Array[], transfer?: Transferable[]): Promise<number>;
+  addBuffers(channels: (Float32Array | Int16Array)[], transfer?: Transferable[]): Promise<number>;
   dropBuffers(): Promise<unknown>;
 }
 declare module 'signalsmith-stretch' {
