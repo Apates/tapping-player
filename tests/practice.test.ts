@@ -8,7 +8,7 @@ const bytes = (...v: number[]) => new Uint8Array(v).buffer;
 const track: Track = {
   id: 'x', added: 1, name: 'Süßer Song', rate: 0.7, checkpoints: [{ id: 'a', name: 'Intro', time: 2 }], loop: { start: 2, end: 4 }, loopFrom: 'a',
   tempo: { sections: [{ start: 0, bpm: 100, beatsPerBar: 4, unit: 4, tracked: false }], tracked: [], edited: true },
-  lyrics: [{ start: 1, end: 2, text: 'Grüße' }],
+  lyrics: [{ start: 1, end: 2, text: 'Grüße' }, { start: 3, end: 5, text: 'an alle', words: [{ text: 'an', start: 3, end: 4 }, { text: ' alle', start: 4, end: 5 }] }],
   stems: [{ ...newStem('Vocals'), muted: true }, newStem('Rest')],
 };
 

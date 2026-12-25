@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gains, nameFromFile, newStem } from '../src/stems.ts';
+import { cardName, imitated, gains, nameFromFile, newStem } from '../src/stems.ts';
 
 const RATE = 48000;
 const g = globalThis as any;
@@ -66,4 +66,11 @@ test('the worklet mixes stems by their gains, and still plays plain recordings',
   const plain = Float32Array.from(tone(440), (v) => v / 32768);
   call('addBuffers', [plain, plain.slice()]);
   assert.deepEqual(levels({ stem0: [0], stem1: [0] }), [1, 0, 1, 0]);
+});
+
+test('imitated graphics cards are recognised, real and unnamed ones are not', () => {
+  assert.ok(imitated({ vendor: 'google', architecture: 'swiftshader' }));
+  assert.ok(imitated({ vendor: 'x', isFallbackAdapter: true }));
+  assert.ok(!imitated({ vendor: 'nvidia', architecture: 'ampere' }) && !imitated({ vendor: '', architecture: '' }) && !imitated(undefined));
+  assert.deepEqual([cardName({ vendor: 'nvidia', architecture: 'ampere' }), cardName({ vendor: '' }), cardName(undefined)], ['nvidia ampere', '', '']);
 });

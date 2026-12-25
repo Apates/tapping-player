@@ -9,8 +9,8 @@ import { closePopover, openPopover, trigger } from './popover.ts';
 import { computePeaks, Waveform, type DragMode, type Handle, type Scene } from './waveform.ts';
 import { addTrack, deleteTrack, listTracks, loadAudio, loadHeard, loadStems, saveHeard, saveStems, saveTrack, type Checkpoint, type Track } from './store.ts';
 import { nextQuestion, type Question, type Topic } from './questions.ts';
-import { decodeStems, gains, hasGpu, MAX_MINUTES, MAX_STEMS, nameFromFile, newStem, separateStems, type StemFile } from './stems.ts';
-import { detectLyrics, LANGUAGES, lineAt, type LyricLine } from './lyrics.ts';
+import { decodeStems, gains, gpuProblem, MAX_MINUTES, MAX_STEMS, nameFromFile, newStem, separateStems, type StemFile } from './stems.ts';
+import { detectLyrics, LANGUAGES, lineAt, rewrite, toLines, wordAt, type LyricLine } from './lyrics.ts';
 import { chordAt, clean, correct, decode, fits, fix, hearChords, keyName, label, LEVELS, NO_CHORD, pretty, respell, scale, toChords, USUAL, type Chord, type Fixed, type Heard, type Key } from './chords.ts';
 import { glide, scrolling, setIcon, setRows } from './motion.ts';
 import { isZip, pack, unpack } from './practice.ts';
@@ -233,7 +233,7 @@ function mixDown(audio: AudioBuffer) {
 // --- Stems ---------------------------------------------------------------
 
 /** The separation in progress. It goes on when another track is opened. */
-let separation: { id: string; abort: AbortController; text: string; done: number } | null = null;
+let separation: { id: string; abort: AbortController; text: string; done: number; slow: string } | null = null;
 
 function renderStems() {
   const stems = track?.stems ?? [], busy = !!separation && separation.id === track?.id;
@@ -272,6 +272,8 @@ function renderStems() {
 function renderSeparation() {
   if (!separation || separation.id !== track?.id) return;
   $('separating-text').textContent = separation.text;
+  $('separating-slow').textContent = separation.slow;
+  $('separating-slow').hidden = !separation.slow;
   $<HTMLProgressElement>('separating-bar').value = separation.done;
 }
 
@@ -327,21 +329,28 @@ async function separateTrack() {
   if (!t || !audio) return;
   if (working()) return;
   if (audio.duration > MAX_MINUTES * 60) { status(`Only recordings of up to ${MAX_MINUTES} minutes can be separated.`); return; }
-  const gpu = await hasGpu();
-  if (!gpu && needsReload()) return;
+  const problem = await gpuProblem();
+  if (problem && needsReload()) return;
   const phone = matchMedia('(pointer: coarse) and (hover: none)').matches;
   if (!confirm([
-    gpu ? 'Separating takes a few minutes.' : 'This browser offers no graphics acceleration, so separating takes longer than the track itself.',
+    problem ? `Warning: the graphics card will not be used, so separating takes longer than the track itself. ${problem}` : 'Separating takes a few minutes.',
     'The first time, about 170 MB are downloaded. Your recording stays on this device.',
     ...(phone ? ['Phones may run out of memory. If so, separate on a computer and use "Export current track" there.'] : []),
   ].join('\n\n'))) return;
   if (separation || track !== t) return;
-  const job = separation = { id: t.id, abort: new AbortController(), text: 'Preparing…', done: 0 };
+  const job = separation = { id: t.id, abort: new AbortController(), text: 'Preparing…', done: 0, slow: '' };
+  let card = '';
   renderStems();
   try {
-    const files = await separateStems(audio, (stage, done) => {
-      job.text = `${{ download: 'Loading the separator', separate: 'Separating', save: 'Saving' }[stage]}… ${Math.round(done * 100)}%`;
+    const files = await separateStems(audio, problem, (stage, done) => {
+      job.text = `${{ download: 'Loading the separator', separate: `Separating${card}`, save: 'Saving' }[stage]}… ${Math.round(done * 100)}%`;
       job.done = done;
+      renderSeparation();
+    }, (name, trouble) => {
+      card = trouble ? ' on the processor' : ` on the graphics card${name && ` (${name})`}`;
+      job.slow = trouble && `This takes longer than the track itself, as the graphics card is not used. ${trouble}`;
+      // Not known beforehand, and the window may be closed by now.
+      if (trouble && !problem) status(job.slow, true);
       renderSeparation();
     }, job.abort.signal);
     await setStems(t.id, files);
@@ -915,7 +924,7 @@ function highlight(list: HTMLElement, index: number) {
 
 /** The detection in progress. It goes on when another track is opened. */
 let listening: { id: string; abort: AbortController; text: string; done: number } | null = null;
-let currentLine = -1;
+let currentLine = -1, currentWord = -1;
 
 const TABS = ['parts', 'changes', 'lyrics', 'chords'] as const;
 
@@ -952,7 +961,7 @@ function showTab(tab: typeof TABS[number]) {
 function renderLyrics() {
   if (!track) return;
   const t = track, lines = t.lyrics ?? [], busy = listening?.id === t.id, shown = !$('lyrics-panel').hidden;
-  currentLine = -1;
+  currentLine = currentWord = -1;
   $('no-lyrics').hidden = busy || lines.length > 0;
   $('listening').hidden = !busy;
   $('lyrics').hidden = busy;
@@ -962,7 +971,11 @@ function renderLyrics() {
     ? 'Write down what is sung, line by line. This works best once the track is separated, which the volume window does.'
     : 'Write down what is sung, line by line, from the vocals.';
   if (busy) renderListening();
-  setRows($('lyrics'), t.id, lines.map((l) => row(l.start, l.text, iconButton('pen', `Edit "${l.text}"`, () => editLine(l)), [])), [...lines]);
+  setRows($('lyrics'), t.id, lines.map((l) => {
+    const li = row(l.start, l.text, iconButton('pen', `Edit "${l.text}"`, () => editLine(l)), []);
+    if (l.words) li.querySelector('.jump span')!.replaceChildren(...l.words.map((w) => Object.assign(document.createElement('span'), { textContent: w.text })));
+    return li;
+  }), [...lines]);
 }
 
 function renderListening() {
@@ -982,7 +995,7 @@ function editLine(line: LyricLine) {
   const t = track!, before = t.lyrics!, index = before.indexOf(line);
   editRow($('lyrics').children[index]!, line.text, 'Line of the lyrics, empty to remove it', (text) => {
     if (track !== t || t.lyrics !== before) return;
-    if (text) line.text = text;
+    if (text) Object.assign(line, rewrite(line, text));
     if (text || (text === null && line.text)) { setLyrics(t, before); return; }
     setLyrics(t, before.filter((l) => l !== line));
     // A line that was just added and left empty needs no mention.
@@ -998,7 +1011,11 @@ function addLine() {
 }
 
 function followLyrics(position: number) {
-  const index = lineAt(track!.lyrics ?? [], position);
+  const lines = track!.lyrics ?? [], index = lineAt(lines, position), word = wordAt(lines[index], position);
+  if (index === currentLine && word === currentWord) return;
+  // While a line is edited, its words are not there.
+  $('lyrics').children[index]?.querySelectorAll('.jump > span > span').forEach((el, i) => el.classList.toggle('sung', i <= word));
+  currentWord = word;
   if (index === currentLine) return;
   currentLine = index;
   highlight($('lyrics'), index);
@@ -1020,16 +1037,18 @@ async function findLyrics() {
   try {
     const index = vocals(t);
     const audio = index < 0 ? await loadAudio(t.id) : (await loadStems(t.id))[index]!;
-    const { lines, language } = await detectLyrics(audio, $<HTMLSelectElement>('language').value, (stage, done) => {
+    const { words, language } = await detectLyrics(audio, $<HTMLSelectElement>('language').value, (stage, done) => {
       job.text = `${stage === 'download' ? 'Loading the speech model' : 'Listening'}… ${Math.round(done * 100)}%`;
       job.done = done;
       renderListening();
     }, job.abort.signal);
     listening = null;
-    if (!lines.length) { status('No singing was found.'); return; }
     flush();
     const target = track?.id === t.id ? track : (await listTracks()).find((x) => x.id === t.id);
     if (!target) return;
+    // The tempo may have been corrected meanwhile.
+    const lines = toLines(words, language !== 'de', target.tempo ? layOut(target.tempo, (words.at(-1)?.start ?? 0) + 10) : undefined);
+    if (!lines.length) { status('No singing was found.'); return; }
     if (target === track) setLyrics(target, lines); else await saveTrack({ ...target, lyrics: lines });
     status(`Lyrics of ${t.name} are ready (${languageName(language)}).`);
   } catch (e) {

@@ -49,15 +49,33 @@ export async function decodeStems(ctx: BaseAudioContext, files: ArrayBuffer[], l
   return out;
 }
 
-/** Whether a graphics processor can be used. Without one, separation takes several times longer. */
-export async function hasGpu(): Promise<boolean> {
-  const gpu = (navigator as { gpu?: { requestAdapter(): Promise<object | null> } }).gpu;
-  return !!await gpu?.requestAdapter().catch(() => null);
+interface AdapterInfo { vendor?: string; architecture?: string; description?: string; isFallbackAdapter?: boolean }
+
+/** Whether the "graphics card" is only imitated by the processor, which is slower than using the processor directly. */
+export const imitated = (info: AdapterInfo | undefined) => !!info?.isFallbackAdapter || /swiftshader|llvmpipe/i.test(`${info?.architecture} ${info?.description}`);
+
+/** What to call a graphics card. Browsers tell little about it, and some nothing at all. */
+export const cardName = (info: AdapterInfo | undefined) => info?.description || [info?.vendor, info?.architecture].filter(Boolean).join(' ');
+
+/** Why the graphics card cannot be used, or nothing if it can. Without it, separation takes several times longer. */
+export async function gpuProblem(): Promise<string> {
+  const { gpu } = navigator as { gpu?: { requestAdapter(): Promise<{ info?: AdapterInfo } | null> } };
+  const firefox = /Firefox/.test(navigator.userAgent), linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
+  const hint = firefox ? (gpu ? '' : ' Setting "dom.webgpu.enabled" to true in about:config may help.')
+    : linux ? ' Enabling "Unsafe WebGPU Support" and "Vulkan" in chrome://flags may help.'
+    : ' Check that hardware acceleration is switched on in the browser\'s settings.';
+  if (!gpu) return `This browser does not give access to the graphics card (WebGPU).${firefox || linux ? hint : ' A current version of Chrome or Edge may.'}`;
+  const adapter = await gpu.requestAdapter().catch(() => null);
+  if (!adapter) return `The browser found no graphics card it can use.${hint}`;
+  return imitated(adapter.info) ? `The browser only imitates a graphics card instead of using the real one.${hint}` : '';
 }
 
 export type Progress = (stage: 'download' | 'separate' | 'save', done: number) => void;
+/** Tells which graphics card is used, or, with a problem, that the processor has to do without. */
+export type Device = (name: string, problem: string) => void;
 
-export async function separateStems(audio: AudioBuffer, progress: Progress, signal: AbortSignal): Promise<StemFile[]> {
+/** `problem` is what `gpuProblem` found. */
+export async function separateStems(audio: AudioBuffer, problem: string, progress: Progress, device: Device, signal: AbortSignal): Promise<StemFile[]> {
   if (!await canEncode()) throw new Error('This browser cannot save stems. Please update it or use another one.');
   const offline = new OfflineAudioContext(2, Math.ceil(audio.duration * MODEL_RATE), MODEL_RATE);
   const source = offline.createBufferSource();
@@ -75,6 +93,7 @@ export async function separateStems(audio: AudioBuffer, progress: Progress, sign
         worker.onmessage = ({ data }: MessageEvent<SeparationMessage>) => {
           if (data.stage === 'done') ok(data.stems);
           else if (data.stage === 'error') fail(Object.assign(new Error(data.message), { gpu: data.gpu }));
+          else if (data.stage === 'device') device(data.name, '');
           else progress(data.stage, data.done);
         };
         const input: SeparationInput = { left: mix.getChannelData(0).slice(), right: mix.getChannelData(1).slice(), model: MODEL, gpu };
@@ -84,12 +103,13 @@ export async function separateStems(audio: AudioBuffer, progress: Progress, sign
       worker.terminate();
     }
   };
-  if (!await hasGpu()) return attempt(false);
+  if (problem) { device('', problem); return attempt(false); }
   try {
     return await attempt(true);
   } catch (e) {
     // Graphics drivers fail in many ways; the processor is slow but dependable.
     if (signal.aborted || !(e as { gpu?: boolean }).gpu) throw e;
+    device('', `The graphics card failed: ${(e as Error).message.trim().split('\n')[0]!.slice(0, 200).replace(/\.?$/, '.')}`);
     return attempt(false);
   }
 }

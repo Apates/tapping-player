@@ -1,7 +1,10 @@
+import type { Beats } from './beats.ts';
+import { lowerBound } from './transport.ts';
 import type { LyricsInput, LyricsMessage } from './lyrics.worker.ts';
 
-export interface LyricLine { start: number; end: number; text: string }
 export interface Word { text: string; start: number; end: number }
+/** `words` add up to `text`, each with the space before it. Lines written by hand have none. */
+export interface LyricLine { start: number; end: number; text: string; words?: Word[] }
 
 export const LYRICS_RATE = 16000;
 /** Longest passage the speech model takes at once, in seconds, with room for the margins. */
@@ -48,48 +51,115 @@ export function passages(samples: Float32Array, rate = LYRICS_RATE): [number, nu
   return joined.filter(([a, b]) => b - a > 3).map(([a, b]) => [Math.max(0, a * FRAME - MARGIN), Math.min(length, b * FRAME + MARGIN)]);
 }
 
-/** Longest line in characters, and the length from which a comma ends it. */
-const FULL = 48, ENOUGH = 20;
+/** Length in characters up to which a line is comfortable to read, and below which it looks lost. */
+const FULL = 48, SHORT = 14;
+/** Chinese and Japanese put no spaces between words. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+/** Puts words together that come in pieces, and repairs timestamps, which now and then run backwards or are missing. */
+function wholeWords(pieces: Word[]): Word[] {
+  const words: Word[] = [];
+  let earliest = 0;
+  for (const { text, ...time } of pieces) {
+    // For music without singing, the model writes notes.
+    if (!text.trim() || (/\p{So}/u.test(text) && !/[\p{L}\p{N}]/u.test(text))) continue;
+    const start = Math.max(time.start, earliest), end = Math.max(start, Number.isFinite(time.end) ? time.end : start);
+    earliest = start;
+    const last = words.at(-1);
+    if (last && !/^\s/.test(text) && !(UNSPACED.test(text) || UNSPACED.test(last.text) && /[\p{L}\p{N}]/u.test(text))) {
+      last.text += text;
+      last.end = Math.max(last.end, end);
+    } else words.push({ text, start, end });
+  }
+  return words;
+}
+
+/** How far a line starting at `time` is from where phrases usually start: around the first beat of a bar, or a little before it. From 0 to 1. */
+function offBar(bars: number[], time: number): number {
+  const i = Math.min(bars.length - 1, Math.max(1, lowerBound(bars, time)));
+  const from = bars[i - 1], to = bars[i];
+  if (from === undefined || to === undefined || time < from || time > to) return 0;
+  const at = (time - from) / (to - from);
+  return Math.min(1, 2 * Math.min(at, (1 - at) * 0.6));
+}
 
 /**
- * Arranges words in lines, broken at pauses and punctuation. Words carry their own leading spaces.
+ * Arranges words in lines, broken at pauses, long notes, punctuation and, if `beats` are given, near the start of bars.
  * The model often starts a sung line with a capital instead of ending the one before with a full stop,
  * which `capitals` makes use of. German nouns would be mistaken for that.
  */
-export function toLines(words: Word[], capitals = false): LyricLine[] {
-  const phrases: { text: string; words: Word[]; end: number }[] = [];
-  let earliest = 0;
-  for (const word of words) {
-    if (!word.text.trim()) continue;
-    // Timestamps now and then run backwards or are missing.
-    const start = Math.max(word.start, earliest), end = Math.max(start, Number.isFinite(word.end) ? word.end : start);
-    earliest = start;
-    const last = phrases.at(-1);
-    const opens = capitals && !!last && last.text.trim().length >= 12 && /^\s\p{Lu}/u.test(word.text) && !/^\sI\b/.test(word.text);
-    if (!last || opens || start - last.end > 0.8 || /[.!?…。！？]["'”»]?$/.test(last.text) || (last.text.trim().length >= ENOUGH && /[,;:]$/.test(last.text))) {
-      phrases.push({ text: word.text, words: [{ ...word, start, end }], end });
-    } else {
-      last.text += word.text;
-      last.words.push({ ...word, start, end });
-      last.end = Math.max(last.end, end);
+export function toLines(pieces: Word[], capitals = false, beats?: Beats): LyricLine[] {
+  const words = wholeWords(pieces);
+  const bars = beats ? [...beats.accents].sort((a, b) => a - b).map((i) => beats.times[i]!) : [];
+  const beatAt = (time: number) => {
+    const times = beats?.times ?? [], i = Math.min(times.length - 1, Math.max(1, lowerBound(times, time)));
+    return i > 0 ? times[i]! - times[i - 1]! : 0.5;
+  };
+  const steps = words.slice(1).map((w, i) => w.start - words[i]!.start).sort((a, b) => a - b);
+  const usual = Math.max(0.1, steps[steps.length >> 1] ?? 0);
+
+  /** What speaks against a new line before a word; -Infinity if there must be one. */
+  const breaks = words.map((word, i) => {
+    const last = words[i - 1];
+    if (!last) return 0;
+    const beat = beatAt(word.start), pause = word.start - last.end;
+    // In slow songs, a rest within a phrase can be long.
+    if (pause > Math.max(0.8, 1.5 * beat) || /[.!?…。！？]["'”»]?$/.test(last.text)) return -Infinity;
+    // Of several in a row, as in names, only the first counts.
+    const upper = (text: string) => /^\s\p{Lu}/u.test(text) && !/^\sI\b/.test(text);
+    const capital = capitals && upper(word.text) && !upper(last.text);
+    // The model often lets a word last until the next one, so a long note may well be a pause.
+    const held = Math.min(1, Math.max(0, (word.start - last.start) / usual - 1.5) / 2);
+    return 1.5 - 1.5 * Math.min(1, pause / beat) - held - (/[,;:、，]$/.test(last.text) ? 1 : 0) - (capital ? 2.5 : 0) + 1.5 * offBar(bars, word.start);
+  });
+
+  // Finds the division that costs least. `best[i]` is that of all words before `i`, whose last line starts at `from[i]`.
+  const best = [0], from = [0];
+  for (let end = 1; end <= words.length; end++) {
+    best[end] = Infinity;
+    let length = 0;
+    for (let start = end - 1; start >= 0; start--) {
+      length += words[start]!.text.length;
+      const size = length - 1, over = Math.max(0, size - FULL) / 8, under = Math.max(0, SHORT - size) / SHORT;
+      const must = breaks[start] === -Infinity;
+      const cost = best[start]! + (must ? 0 : breaks[start]!) + over ** 2 + 2 * under + (size / FULL) ** 2;
+      if (cost < best[end]!) { best[end] = cost; from[end] = start; }
+      if (must || over > 4) break;
     }
   }
-  const lines = phrases.flatMap((phrase) => {
-    // Long phrases are divided evenly, so that no single word is left over.
-    const each = phrase.text.length / Math.ceil(phrase.text.length / FULL);
-    const parts: LyricLine[] = [];
-    let before = 0;
-    for (const { text, start, end } of phrase.words) {
-      const line = parts.at(-1);
-      // A word belongs where its middle falls. Some words come in pieces, which must stay together.
-      if (!line || (before + text.length / 2 > parts.length * each && /^\s/.test(text))) parts.push({ start, end, text });
-      else { line.text += text; line.end = Math.max(line.end, end); }
-      before += text.length;
-    }
-    return parts;
-  });
-  for (const l of lines) l.text = l.text.trim().replace(/[,;]$/, '');
+  const lines: LyricLine[] = [];
+  for (let end = words.length; end > 0; end = from[end]!) {
+    const line = words.slice(from[end], end);
+    line[0] = { ...line[0]!, text: line[0]!.text.trimStart() };
+    const last = line.pop()!;
+    line.push({ ...last, text: last.text.trimEnd().replace(/[,;]$/, '') });
+    lines.unshift({ start: line[0]!.start, end: Math.max(...line.map((w) => w.end)), text: line.map((w) => w.text).join(''), words: line });
+  }
   return lines.filter((l) => /[\p{L}\p{N}]/u.test(l.text));
+}
+
+/** Changes the text of a line. Words that stay keep their time, and new ones share what is left between them. */
+export function rewrite(line: LyricLine, text: string): LyricLine {
+  if (!line.words) return { ...line, text };
+  const old = line.words;
+  const texts = text.match(new RegExp(`\\s*(?:${UNSPACED.source}|(?:(?!${UNSPACED.source})\\S)+)`, 'gu')) ?? [];
+  const same = (a: string | undefined, b: string | undefined) => a?.trim() === b?.trim();
+  const most = Math.min(old.length, texts.length);
+  let before = 0, after = 0;
+  while (before < most && same(old[before]!.text, texts[before])) before++;
+  while (after < most - before && same(old.at(-1 - after)!.text, texts.at(-1 - after))) after++;
+  const count = texts.length - before - after, removed = old.slice(before, old.length - after);
+  const start = removed[0]?.start ?? old[before - 1]?.end ?? line.start;
+  const end = Math.max(start, removed.at(-1)?.end ?? old[old.length - after]?.start ?? line.end);
+  const words = texts.map((text, i): Word => {
+    if (i < before) return { ...old[i]!, text };
+    if (i >= before + count) return { ...old[i - texts.length + old.length]!, text };
+    // As many words as before are most likely corrections, one by one.
+    if (count === removed.length) return { ...removed[i - before]!, text };
+    const each = (end - start) / count;
+    return { text, start: start + (i - before) * each, end: start + (i - before + 1) * each };
+  });
+  return { ...line, text, words };
 }
 
 /** The line being sung, or -1 during longer breaks. Lines light up slightly early, to be read in time. */
@@ -98,8 +168,11 @@ export function lineAt(lines: LyricLine[], position: number): number {
   return index >= 0 && position <= lines[index]!.end + 2 ? index : -1;
 }
 
+/** The last word of a line that has begun, or -1. */
+export const wordAt = (line: LyricLine | undefined, position: number) => line?.words?.findLastIndex((w) => w.start <= position + 0.05) ?? -1;
+
 /** Writes down what is sung. `language` is a code such as "de", or empty to detect it. */
-export async function detectLyrics(audio: ArrayBuffer, language: string, progress: (stage: 'download' | 'listen', done: number) => void, signal: AbortSignal): Promise<{ lines: LyricLine[]; language: string }> {
+export async function detectLyrics(audio: ArrayBuffer, language: string, progress: (stage: 'download' | 'listen', done: number) => void, signal: AbortSignal): Promise<{ words: Word[]; language: string }> {
   // Decoding with this context also converts to the rate the model needs.
   const decoded = await new OfflineAudioContext(1, 1, LYRICS_RATE).decodeAudioData(audio);
   const samples = decoded.getChannelData(0).slice();
@@ -114,7 +187,7 @@ export async function detectLyrics(audio: ArrayBuffer, language: string, progres
       signal.addEventListener('abort', () => fail(signal.reason), { once: true });
       worker.onerror = (e) => fail(new Error(e.message || 'The lyrics detection could not be started.'));
       worker.onmessage = ({ data }: MessageEvent<LyricsMessage>) => {
-        if (data.stage === 'done') ok({ lines: toLines(data.words, data.language !== 'de'), language: data.language });
+        if (data.stage === 'done') ok({ words: data.words, language: data.language });
         else if (data.stage === 'error') fail(new Error(data.message));
         else progress(data.stage, data.done);
       };

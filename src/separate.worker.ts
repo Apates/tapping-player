@@ -1,5 +1,6 @@
 import { separate, STEMS } from './demucs.ts';
 import { download } from './download.ts';
+import { cardName, imitated } from './stems.ts';
 import type { EncodeInput, EncodeOutput } from './encode.worker.ts';
 import gpuModule from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs?url&no-inline';
 import gpuWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url';
@@ -9,6 +10,7 @@ import cpuWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded
 export interface SeparationInput { left: Float32Array; right: Float32Array; model: string; gpu: boolean }
 export type SeparationMessage =
   | { stage: 'download' | 'separate' | 'save'; done: number }
+  | { stage: 'device'; name: string }
   | { stage: 'done'; stems: { name: string; data: ArrayBuffer }[] }
   | { stage: 'error'; message: string; gpu: boolean };
 
@@ -37,6 +39,11 @@ self.onmessage = async ({ data }: MessageEvent<SeparationInput>) => {
       executionProviders: [data.gpu ? 'webgpu' : 'wasm'],
       externalData: [{ path: 'htdemucs_fwd.onnx.data', data: weights! }],
     });
+    if (data.gpu) {
+      const { adapterInfo } = await ort.env.webgpu.device as { adapterInfo?: Parameters<typeof cardName>[0] };
+      if (imitated(adapterInfo)) throw new Error('The browser only imitates one.');
+      send({ stage: 'device', name: cardName(adapterInfo) });
+    }
     const run = async (spec: Float32Array, wave: Float32Array) => {
       const x = new ort.Tensor('float32', spec, [1, 4, 2048, 336]), xt = new ort.Tensor('float32', wave, [1, 2, wave.length / 2]);
       const result = await session.run({ x, xt });

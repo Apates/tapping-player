@@ -13,12 +13,12 @@ Shortcuts: Space play/pause, ←/→ 5 s, L loop current part, M checkpoint, C c
 Checkpoints and tempo changes can be dragged in the waveform: the wide handle at the top snaps to beats, the narrow one at the bottom moves freely. Holding Shift while dragging these or a loop edge also turns off snapping.
 
 ## Stems
-The volume window splits a track into drums, bass, vocals and the rest, or takes stem files made elsewhere. Separation runs in the browser: with WebGPU if there is any, otherwise on the processor, which takes longer than the track itself. The network (about 170 MB) is downloaded from Hugging Face on first use and kept.
+The volume window splits a track into drums, bass, vocals and the rest, or takes stem files made elsewhere. Separation runs in the browser: with WebGPU if there is any, otherwise on the processor, which takes longer than the track itself. The app says which of them is used, and why if it is not the graphics card. On Linux, browsers may need WebGPU switched on: `dom.webgpu.enabled` in Firefox's `about:config`, or "Unsafe WebGPU Support" in `chrome://flags`. The network (about 170 MB) is downloaded from Hugging Face on first use and kept.
 
 Phones may lack the memory to separate. "Export current track" in the track list writes one file with recording, stems, checkpoints and tempo; add that file on the phone.
 
 ## Lyrics
-The lyrics tab writes down what is sung and follows along; tapping a line jumps to it. Detection uses Whisper (about 250 MB, downloaded from Hugging Face on first use and kept) and works best on a separated track. Expect mistakes: on a minute each of two songs, 16% and 32% of the words were wrong, and singing that is hard to understand comes out far worse. The pen corrects a line, and emptying it removes it.
+The lyrics tab writes down what is sung and follows along word by word; tapping a line jumps to it. Lines are divided at pauses, long notes, punctuation and near the start of bars, so correct the tempo first if it is wrong. Detection uses Whisper (about 250 MB, downloaded from Hugging Face on first use and kept) and works best on a separated track. Expect mistakes: on a minute each of two songs, 16% and 32% of the words were wrong, and singing that is hard to understand comes out far worse. The pen corrects a line, and emptying it removes it.
 
 ## Chords
 The chords tab writes down the chords and the key, and shows them below the waveform. The network (about 10 MB) is downloaded from Hugging Face on first use and kept. Chords only change on beats, so correct the tempo first if it is wrong. The pen corrects a chord, emptying it removes it, and choosing another key renames the notes. The slider chooses between fewer and more chords without listening again, and leaves corrected chords alone; after the tempo is changed, detect again to use it.

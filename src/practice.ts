@@ -1,6 +1,6 @@
 /** Practice files carry a track with its stems and settings to another device. They are plain, uncompressed ZIP archives. */
 import type { Track } from './store.ts';
-import type { LyricLine } from './lyrics.ts';
+import type { LyricLine, Word } from './lyrics.ts';
 import { clean, LEVELS, ROW, type Chord, type Fixed, type Heard, type Key } from './chords.ts';
 import { MAX_STEMS, type Stem } from './stems.ts';
 
@@ -94,7 +94,10 @@ export function unpack(buffer: ArrayBuffer): { settings: Omit<Track, 'id' | 'add
     && !!list(tempo.sections, (s) => number(s.start) && number(s.bpm) && s.bpm > 0 && number(s.beatsPerBar) && s.beatsPerBar > 0 && number(s.unit));
   const goodLoop = record(loop) && number(loop.start) && number(loop.end) && loop.end > loop.start && checkpoints.some((c) => c.id === loopFrom);
   const stems = list<Stem>(raw.stems, (s) => typeof s.name === 'string' && number(s.volume) && s.volume >= 0 && s.volume <= 1) ?? [];
-  const lyrics = list<LyricLine>(raw.lyrics, (l) => typeof l.text === 'string' && number(l.start) && number(l.end))?.map(({ start, end, text }) => ({ start, end, text }));
+  const lyrics = list<LyricLine>(raw.lyrics, (l) => typeof l.text === 'string' && number(l.start) && number(l.end))?.map(({ start, end, text, words }) => {
+    const timed = list<Word>(words, (w) => typeof w.text === 'string' && number(w.start) && number(w.end))?.map(({ text, start, end }) => ({ text, start, end }));
+    return { start, end, text, ...(timed?.length && timed.map((w) => w.text).join('') === text && { words: timed }) };
+  });
   const chordName = (name: unknown) => name === '' || (typeof name === 'string' && clean(name) === name);
   const chords = list<Chord>(raw.chords, (c) => number(c.start) && chordName(c.name))?.map(({ start, name }) => ({ start, name }));
   const fixed = list<Fixed>(raw.fixed, (f) => number(f.start) && number(f.end) && f.end > f.start && chordName(f.name))?.map(({ start, end, name }) => ({ start, end, name }));
