@@ -117,7 +117,7 @@ function normalise(data: Float32Array) {
 /** Runs the network on a normalised spectrogram and waveform. */
 export type Network = (spec: Float32Array, wave: Float32Array) => Promise<{ spec: Float32Array; wave: Float32Array }>;
 
-const toInt16 = (v: number) => Math.max(-32768, Math.min(32767, Math.round(v * 32768)));
+export const toInt16 = (v: number) => Math.max(-32768, Math.min(32767, Math.round(v * 32768)));
 
 /**
  * Splits 44.1 kHz stereo into stems. Each part is handed over as soon as it is finished,
@@ -181,4 +181,44 @@ export async function separate(left: Float32Array, right: Float32Array, run: Net
     weights.copyWithin(0, finished).fill(0, SEGMENT - finished);
     finish(ready, (n + 1) / count);
   }
+}
+
+/** Fade between what was separated and what surrounds it, and the least music around it the network hears, in samples. */
+const FADE = 882, AROUND = MODEL_RATE;
+
+/**
+ * Separates only the samples from `from` to `to`, but hands over the whole track. The rest is taken from `before`,
+ * which are stems of the same kind. Without any, it is left whole in the stem called "Other".
+ */
+export async function separatePart(
+  left: Float32Array, right: Float32Array, [from, to]: [number, number], before: Int16Array[] | null, run: Network,
+  finish: (part: Int16Array<ArrayBuffer>[], done: number) => void,
+) {
+  const { length } = left, other = STEMS.indexOf('Other') * 2;
+  const rest = (channel: number, i: number) => (before ? before[channel]![i] ?? 0 : channel === other ? toInt16(left[i]!) : channel === other + 1 ? toInt16(right[i]!) : 0);
+  const copy = (start: number, end: number, done: number) => {
+    // In pieces, as they are also saved in pieces.
+    for (let at = start; at < end; at += STRIDE) {
+      const size = Math.min(STRIDE, end - at);
+      finish(Array.from({ length: STEMS.length * 2 }, (_, c) => Int16Array.from({ length: size }, (_, i) => rest(c, at + i))), done);
+    }
+  };
+  // Even the shortest loop fills one segment, so it may as well be music.
+  const around = Math.max(AROUND, Math.floor((STRIDE - (to - from)) / 2));
+  const start = Math.max(0, from - around), end = Math.min(length, to + around);
+  copy(0, start, 0);
+  let at = start;
+  await separate(left.subarray(start, end), right.subarray(start, end), run, (part, done) => {
+    part.forEach((channel, c) => {
+      for (let i = 0; i < channel.length; i++) {
+        const n = at + i;
+        // At the ends of the track there is nothing to fade to.
+        const share = Math.max(0, Math.min(1, from ? (n - from) / FADE : 1, to < length ? (to - n) / FADE : 1));
+        if (share < 1) channel[i] = Math.round(channel[i]! * share + rest(c, n) * (1 - share));
+      }
+    });
+    at += part[0]!.length;
+    finish(part, done);
+  });
+  copy(end, length, 1);
 }

@@ -95,8 +95,13 @@
         <button id="cancel-chords" class="wide">Cancel</button>
       </div>
       <div id="harmony" hidden>
-        <div class="now"><output id="chord-now"></output><small>next</small><output id="chord-next"></output></div>
-        <div class="key"><select id="key" aria-label="Key"></select><small id="scale"></small><button id="redo-chords" class="icon" aria-label="Detect chords again" title="Detect chords again"><svg aria-hidden="true"><use href="#i-reset"/></svg></button></div>
+        <output id="chord-now"></output>
+        <div id="transpose" role="group" aria-label="Transpose">
+          <button id="lower" class="icon" aria-label="Down a semitone" title="Down a semitone"><svg aria-hidden="true"><use href="#i-minus"/></svg></button>
+          <button id="untransposed" class="icon" title="Back to the original pitch"><output id="semitones"></output><small>Transpose</small></button>
+          <button id="higher" class="icon" aria-label="Up a semitone" title="Up a semitone"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+        </div>
+        <div id="key-row" class="key"><select id="key" aria-label="Key"></select><button id="redo-chords" class="icon" aria-label="Detect chords again" title="Detect chords again"><svg aria-hidden="true"><use href="#i-reset"/></svg></button></div>
         <div id="amount"><small>Fewer</small><input id="chord-level" type="range" min="0" max="4" step="1" aria-label="How many chord changes to show"><small>More chords</small></div>
         <small id="outdated">The tempo was changed since. Detect again to choose between fewer and more chords.</small>
       </div>
@@ -159,6 +164,10 @@
       <progress id="separating-bar" max="1"></progress>
       <button id="cancel-separation" class="wide">Cancel</button>
     </div>
+    <div id="partly" hidden>
+      <p id="separated"></p>
+      <button id="separate-more" class="action"><svg aria-hidden="true"><use href="#i-plus"/></svg>Separate more</button>
+    </div>
     <button id="remove-stems" class="action" hidden><svg aria-hidden="true"><use href="#i-trash"/></svg>Remove stems</button>
   </div></div>
 
@@ -188,6 +197,12 @@
     <hr>
     <button id="detect" class="action"><svg aria-hidden="true"><use href="#i-reset"/></svg>Detect again</button>
   </div></div>
+  <dialog id="scope" data-keep-open aria-labelledby="scope-text"><form method="dialog">
+    <div id="scope-text"></div>
+    <button id="scope-loop" value="loop" class="primary"></button>
+    <button id="scope-all" value="all" class="wide"></button>
+    <button value="" class="wide">Cancel</button>
+  </form></dialog>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

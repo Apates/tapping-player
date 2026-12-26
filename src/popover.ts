@@ -67,6 +67,6 @@ document.addEventListener('pointerdown', (e) => {
   closePopover();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && current) { e.preventDefault(); closePopover(); }
+  if (e.key === 'Escape' && current && !document.querySelector('dialog[open]')) { e.preventDefault(); closePopover(); }
 });
 addEventListener('resize', place);

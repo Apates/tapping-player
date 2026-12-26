@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lineAt, passages, rewrite, toLines, wordAt, type Word } from '../src/lyrics.ts';
+import { lineAt, passages, placed, replaceLines, rewrite, toLines, within, wordAt, type Word } from '../src/lyrics.ts';
 
 const RATE = 1000;
 /** Noise during the given seconds, near silence elsewhere. */
@@ -100,4 +100,35 @@ test('corrected lines keep the time of their words', () => {
   assert.deepEqual(times('one two three four more'), [0, 1, 2, 3, 4]);
   assert.deepEqual(times('new one two three four'), [0, 0, 1, 2, 3]);
   assert.ok(!('words' in rewrite({ start: 0, end: 1, text: 'a' }, 'b')));
+});
+
+test('nothing after a loop lights up', () => {
+  const lines = toLines([...words('one two three.', 0, 1), ...words('four five six.', 3, 1)]);
+  const loop = { start: 0, end: 3 };
+  assert.deepEqual([lineAt(lines, 2.9), lineAt(lines, 2.9, loop), lineAt(lines, 0, loop)], [1, 0, 0]);
+  // A loop may also end within a line.
+  assert.deepEqual([wordAt(lines[0], 1.9), wordAt(lines[0], 1.9, { start: 0, end: 2 })], [2, 1]);
+  // Paused behind the loop, it does not matter.
+  assert.equal(lineAt(lines, 3.5, loop), 1);
+});
+
+test('words invented for the silence after a passage are left out', () => {
+  const heard = (...w: [string, number, number | null][]) => w.map(([text, start, end]) => ({ text, timestamp: [start, end] as [number, number | null] }));
+  const texts = (words: Word[]) => words.map((w) => w.text);
+  assert.deepEqual(placed(heard([' real', 1, 2], [' end', 9, 30]), [100, 110]), [{ text: ' real', start: 101, end: 102 }, { text: ' end', start: 109, end: 110 }]);
+  assert.deepEqual(texts(placed(heard([' real', 1, 2], [' Thank', 9.8, 14], [' you', 14, 20]), [100, 110])), [' real']);
+  assert.deepEqual(texts(placed(heard([' real', 1, 9], [' Thank', 12, 14], [' you', 14, null]), [100, 110])), [' real']);
+  assert.deepEqual(placed([], [0, 5]), []);
+});
+
+test('lyrics of a loop replace only what is sung there', () => {
+  const line = (text: string, start: number) => toLines(words(text, start, 1))[0]!;
+  const lines = [line('one two three four', 0.2), line('five six', 5), { start: 8, end: 9, text: 'by hand' }, line('ten eleven', 12)];
+  const replaced = replaceLines(lines, [line('new words', 2.2), line('more', 8)], { start: 2, end: 10 });
+  assert.deepEqual(replaced.map((l) => [l.start, l.text]), [[0.2, 'one two'], [2.2, 'new words'], [8, 'more'], [12, 'ten eleven']]);
+  // A loop within a line leaves both ends.
+  assert.deepEqual(replaceLines(lines.slice(0, 1), [line('X', 1.1)], { start: 1, end: 3 }).map((l) => l.text), ['one', 'X', 'four']);
+  assert.equal(replaceLines(lines, [], { start: 10, end: 11 })[0], lines[0]);
+  // Words on a beat are timed slightly late, on either edge.
+  assert.deepEqual([2, 2.2, 10, 10.2].map((t) => within(t, { start: 2, end: 10 })), [false, true, true, false]);
 });

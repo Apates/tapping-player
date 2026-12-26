@@ -16,8 +16,12 @@ export interface Track {
   loop: Loop | null;
   loopFrom: string | null;
   rate: number;
+  /** Semitones the music is played higher. Chords and key are kept as they are in the recording. */
+  transpose?: number;
   /** Settings of the stems, if there are any; their audio is stored separately. */
   stems?: Stem[];
+  /** Which parts are separated, unless it is the whole track. Elsewhere, "Other" holds the recording. */
+  separated?: Loop[];
   lyrics?: LyricLine[];
   chords?: Chord[];
   /** Found along with the chords, or chosen by hand. */

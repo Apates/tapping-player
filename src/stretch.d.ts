@@ -1,5 +1,5 @@
 interface StretchSchedule {
-  active: boolean; output: number; input: number; rate: number; loopStart: number; loopEnd: number;
+  active: boolean; output: number; input: number; rate: number; loopStart: number; loopEnd: number; semitones: number;
 }
 interface StretchNode extends AudioWorkletNode {
   schedule(s: StretchSchedule): Promise<unknown>;

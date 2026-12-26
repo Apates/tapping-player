@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { separate, type Network } from '../src/demucs.ts';
+import { separate, separatePart, type Network } from '../src/demucs.ts';
 import { ogg, resample, StemEncoder } from '../src/ogg.ts';
 
 /** Separates and joins the parts handed over. */
@@ -69,4 +69,37 @@ test('Ogg pages state the exact length', () => {
   }
   assert.deepEqual(pages.map((p) => p.flags), [2, 0, 0, 0, 4]);
   assert.deepEqual(pages.map((p) => p.granule), [0, 0, 38400, 76800, 95312]);
+});
+
+test('only a loop is separated, and further loops are added to it', async () => {
+  const length = 1500000, from = 600000, to = 700000;
+  const left = Float32Array.from({ length }, (_, i) => 0.4 * Math.sin(i / 20)), right = left.map((v) => v / 2);
+  let runs = 0;
+  // Stands in for the network: everything is drums.
+  const run: Network = async (spec, wave) => {
+    runs++;
+    const s = new Float32Array(spec.length * 4);
+    s.set(spec);
+    return { spec: s, wave: new Float32Array(wave.length * 4) };
+  };
+  const part = async (range: [number, number], before: Int16Array[] | null) => {
+    const parts: Int16Array[][] = [];
+    await separatePart(left, right, range, before, run, (p) => parts.push(p));
+    return parts[0]!.map((_, c) => Int16Array.from(parts.flatMap((p) => [...p[c]!])));
+  };
+  const first = await part([from, to], null);
+  assert.equal(runs, 1);
+  const near = (got: number, want: number) => assert.ok(Math.abs(got / 32768 - want) < 0.003, `${got / 32768} instead of ${want}`);
+  const [drums, other] = [0, 4];
+  for (const c of first) assert.equal(c.length, length);
+  for (let i = 5; i < length; i += 997) {
+    const inside = i > from + 1000 && i < to - 1000, outside = i < from || i >= to;
+    if (inside) { near(first[drums]![i]!, left[i]!); near(first[other]![i]!, 0); }
+    if (outside) { assert.equal(first[drums]![i], 0); near(first[other]![i]!, left[i]!); near(first[other + 1]![i]!, right[i]!); }
+    // Together they always are the whole music, also where one fades into the other.
+    near(first[drums]![i]! + first[other]![i]!, left[i]!);
+  }
+  const second = await part([0, 100000], first);
+  for (let i = 5; i < 98000; i += 997) near(second[drums]![i]!, left[i]!);
+  assert.deepEqual(second[drums]!.subarray(101000), first[drums]!.subarray(101000));
 });

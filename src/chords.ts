@@ -1,4 +1,5 @@
 import type { ChordsInput, ChordsMessage } from './chords.worker.ts';
+import type { Loop } from './transport.ts';
 
 /** A chord lasts until the next one starts. An empty name means that none is played. */
 export interface Chord { start: number; name: string }
@@ -34,7 +35,8 @@ export const HEADS = [73, 13, 4, 4, 3, 3] as const;
 export type Scores = Float32Array[];
 
 /** Frames the network hears at once, and how many of them at each end only serve as context. */
-const CHUNK = 1500, CONTEXT = 150;
+const CHUNK = 1500;
+export const CONTEXT = 150;
 /** Runs the network on this many frames of the spectrogram, which gives probabilities. */
 export type Network = (frames: Float32Array, count: number) => Promise<Scores>;
 
@@ -60,7 +62,7 @@ export async function listen(spectrogram: Float32Array, run: Network, progress: 
 export interface Heard {
   /** When each stretch begins. */
   times: number[];
-  /** Log probabilities of all outputs, one after another, for each stretch. */
+  /** Log probabilities of all outputs, one after another, for each stretch. Zeros stand for what was not listened to. */
   sums: Float32Array<ArrayBuffer>;
 }
 const OFFSETS = HEADS.map((_, h) => HEADS.slice(0, h).reduce((a, b) => a + b, 0));
@@ -80,6 +82,40 @@ export function summarise(scores: Scores, beats: readonly number[]): Heard {
   return { times: [...starts.values()], sums };
 }
 
+const listened = ({ sums }: Heard, row: number) => sums.subarray(row * ROW, (row + 1) * ROW).some((v) => v !== 0);
+
+/** The parts that were listened to. */
+export function known(heard: Heard, duration: number): Loop[] {
+  const out: Loop[] = [];
+  heard.times.forEach((start, i) => {
+    if (!listened(heard, i)) return;
+    const end = heard.times[i + 1] ?? duration;
+    if (out.length && listened(heard, i - 1)) out.at(-1)!.end = end; else out.push({ start, end });
+  });
+  return out;
+}
+
+/** Keeps only what was heard in a loop, to the nearest beat. */
+export function only({ times, sums }: Heard, loop: Loop, duration: number): Heard {
+  const out = new Float32Array(sums.length);
+  const rows = times.flatMap((start, i) => {
+    const middle = (start + (times[i + 1] ?? duration)) / 2;
+    return middle >= loop.start && middle < loop.end ? [i] : [];
+  });
+  // A loop may be shorter than a beat.
+  if (!rows.length) rows.push(Math.max(0, times.findLastIndex((t) => t <= loop.start)));
+  for (const i of rows) out.set(sums.subarray(i * ROW, (i + 1) * ROW), i * ROW);
+  return { times, sums: out };
+}
+
+/** Adds what was heard later to what was heard before, which is of no use if the beats have changed since. */
+export function combine(before: Heard | null, added: Heard): Heard {
+  if (before?.times.length !== added.times.length || before.times.some((t, i) => Math.abs(t - added.times[i]!) > 0.06)) return added;
+  const sums = before.sums.slice();
+  added.times.forEach((_, i) => { if (listened(added, i)) sums.set(added.sums.subarray(i * ROW, (i + 1) * ROW), i * ROW); });
+  return { times: added.times, sums };
+}
+
 /** Whether these are still the beats it was summed up by. Shifting them slightly does no harm. */
 export function fits(heard: Heard, beats: readonly number[]): boolean {
   // The recording's start and the first beat may be the same; beats past the end of the recording were left out.
@@ -97,12 +133,15 @@ export const USUAL = 2;
  * The most likely sequence of chords. They only change on beats, preferably at the start of a bar;
  * without beats, they may change anywhere.
  */
-export function decode({ times, sums }: Heard, beats: readonly number[], accents: ReadonlySet<number>, costs = LEVELS[USUAL]!): { start: number; state: number }[] {
-  const count = STATES.length;
+export function decode(heard: Heard, beats: readonly number[], accents: ReadonlySet<number>, costs = LEVELS[USUAL]!): { start: number; state: number }[] {
+  const { times, sums } = heard, count = STATES.length;
+  const deaf = times.map((_, i) => !listened(heard, i));
   const bars = [...accents].map((i) => beats[i]!).sort((a, b) => a - b);
   const cost = times.map((t) => (!beats.length ? costs.free : bars.some((b) => Math.abs(b - t) < 0.06) ? costs.bar : costs.beat));
   const likely = (row: number, state: State | null) => {
     const at = row * ROW;
+    // Nothing is claimed about what was not listened to.
+    if (deaf[row]) return state ? -1e4 : 0;
     if (!state) return sums[at]! + sums[at + OFFSETS[1]!]!;
     const [, , classes] = TYPES[state.type]!;
     let sum = sums[at + 1 + classes[0]! * 12 + state.root]! + sums[at + OFFSETS[1]! + 1 + state.bass]!;
@@ -141,10 +180,25 @@ export function decode({ times, sums }: Heard, beats: readonly number[], accents
 export interface Fixed { start: number; end: number; name: string }
 const SAME = 0.05;
 
+/** Drops corrections within a loop. */
+export const unfix = (all: Fixed[], loop: Loop): Fixed[] =>
+  all.flatMap((f) => [{ ...f, end: Math.min(f.end, loop.start) }, { ...f, start: Math.max(f.start, loop.end) }]).filter((f) => f.end - f.start > SAME);
+
 /** Adds a correction, which replaces earlier ones where they overlap. */
 export function fix(all: Fixed[], added: Fixed): Fixed[] {
-  const rest = all.flatMap((f) => [{ ...f, end: Math.min(f.end, added.start) }, { ...f, start: Math.max(f.start, added.end) }]).filter((f) => f.end - f.start > SAME);
-  return [...rest, added].sort((a, b) => a.start - b.start);
+  return [...unfix(all, added), added].sort((a, b) => a.start - b.start);
+}
+
+/** Puts the chords `found` in a loop in the place of those there. After it, the chord from before continues, or none if there was none. */
+export function replaceChords(chords: Chord[], found: Chord[], { start, end }: Loop, duration: number): Chord[] {
+  const first = found.findLast((c) => c.start <= start + SAME), after = chords.findLast((c) => c.start <= end + SAME);
+  const out = [
+    ...chords.filter((c) => c.start < start - SAME),
+    ...(first ? [{ ...first, start }] : []), ...found.filter((c) => c.start > start + SAME && c.start < end - SAME),
+    ...(end < duration - SAME ? [{ start: end, name: after?.name ?? '' }] : []),
+    ...chords.filter((c) => c.start > end + SAME),
+  ];
+  return out.filter((c, i) => !i || c.name !== out[i - 1]!.name);
 }
 
 /** Puts corrections in the place of what was detected. */
@@ -204,6 +258,15 @@ export function respell(name: string, key: Key | null): string {
   return chord ? write(chord.root, chord.suffix, chord.bass, key) : name;
 }
 
+/** Most semitones the music can be moved by; beyond that, it no longer sounds like itself. */
+export const MAX_TRANSPOSE = 12;
+export const transposeKey = (key: Key, semitones: number): Key => ({ ...key, root: (key.root + semitones + 12) % 12 });
+/** The chord some semitones higher, with notes named as usual in `key`, which is that of the result. */
+export function transpose(name: string, semitones: number, key: Key | null): string {
+  const chord = parse(name);
+  return chord && semitones ? write((chord.root + semitones + 12) % 12, chord.suffix, (chord.bass + semitones + 12) % 12, key) : name;
+}
+
 /** Written for the absence of a chord. */
 export const NO_CHORD = 'N.C.';
 export const label = (chord: Chord) => (chord.name ? pretty(chord.name) : NO_CHORD);
@@ -253,8 +316,8 @@ export const chordAt = (chords: Chord[], position: number) => chords.findLastInd
 /** Fixed to one version of the file, so it cannot change unnoticed. */
 const MODEL = 'https://huggingface.co/d0d0d9/prisjam-models/resolve/14b8f423144594e62d1a6c422321a8775f1b3db1/chords_lvc.onnx';
 
-/** Listens to a recording, given its beats. */
-export async function hearChords(audio: ArrayBuffer, beats: number[], progress: (stage: 'download' | 'listen', done: number) => void, signal: AbortSignal): Promise<Heard> {
+/** Listens to a recording, or a loop in it, given its beats. */
+export async function hearChords(audio: ArrayBuffer, beats: number[], loop: Loop | null, progress: (stage: 'download' | 'listen', done: number) => void, signal: AbortSignal): Promise<Heard> {
   // Decoding with this context also converts to the rate the network needs.
   const decoded = await new OfflineAudioContext(1, 1, CHORD_RATE).decodeAudioData(audio);
   const samples = decoded.getChannelData(0).slice();
@@ -273,7 +336,7 @@ export async function hearChords(audio: ArrayBuffer, beats: number[], progress: 
         else if (data.stage === 'error') fail(new Error(data.message));
         else progress(data.stage, data.done);
       };
-      worker.postMessage({ samples, beats, model: MODEL } satisfies ChordsInput, [samples.buffer]);
+      worker.postMessage({ samples, beats, loop, model: MODEL } satisfies ChordsInput, [samples.buffer]);
     });
   } finally {
     worker.terminate();

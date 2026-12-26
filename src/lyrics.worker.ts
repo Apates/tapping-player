@@ -1,7 +1,7 @@
 import { env, pipeline, Tensor, type AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers';
 import ortModule from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs?url&no-inline';
 import ortWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm?url';
-import { LYRICS_RATE, passages, type Word } from './lyrics.ts';
+import { LYRICS_RATE, passages, placed, type Word } from './lyrics.ts';
 
 /** `models` replaces the server the model comes from, for tests. */
 export interface LyricsInput { samples: Float32Array<ArrayBuffer>; language: string; models?: string }
@@ -55,9 +55,7 @@ self.onmessage = async ({ data }: MessageEvent<LyricsInput>) => {
     const words: Word[] = [];
     for (const [i, passage] of sung.entries()) {
       const result = await listen(part(passage), { return_timestamps: 'word', language, task: 'transcribe' });
-      for (const { text, timestamp: [start, end] } of (Array.isArray(result) ? result[0]! : result).chunks ?? []) {
-        words.push({ text, start: passage[0] + start, end: Math.min(passage[1], passage[0] + (end ?? start)) });
-      }
+      words.push(...placed((Array.isArray(result) ? result[0]! : result).chunks ?? [], passage));
       send({ stage: 'listen', done: (i + 1) / sung.length });
     }
     send({ stage: 'done', words, language });

@@ -78,7 +78,6 @@ These need no new models, and many are small.
 | **Record yourself** over the track and compare | Hearing oneself is the best feedback. Needs the delay of microphone and speakers measured | M |
 | **Live tuner and pitch display** against the detected melody | For singers. Depends on part 3 | M |
 | **Practice diary:** time and speed reached per part | Motivation, and shows what needs work | S |
-| **Separate only the loop** | Much shorter wait without a graphics processor | M |
 | **Detect beats from the drum stem** | Possibly better tempo on difficult songs (*to test*) | S |
 
 ## Proposed plan

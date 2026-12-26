@@ -1,4 +1,4 @@
-import { separate, STEMS } from './demucs.ts';
+import { separate, separatePart, STEMS } from './demucs.ts';
 import { download } from './download.ts';
 import { cardName, imitated } from './stems.ts';
 import type { EncodeInput, EncodeOutput } from './encode.worker.ts';
@@ -7,7 +7,8 @@ import gpuWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded
 import cpuModule from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs?url&no-inline';
 import cpuWasm from '../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm?url';
 
-export interface SeparationInput { left: Float32Array; right: Float32Array; model: string; gpu: boolean }
+/** With `part`, only these samples are separated; `before` are the stems to add them to. */
+export interface SeparationInput { left: Float32Array; right: Float32Array; model: string; gpu: boolean; part?: [number, number]; before?: Int16Array[] | null }
 export type SeparationMessage =
   | { stage: 'download' | 'separate' | 'save'; done: number }
   | { stage: 'device'; name: string }
@@ -71,11 +72,13 @@ self.onmessage = async ({ data }: MessageEvent<SeparationInput>) => {
     // Reported at the next part, or at the end.
     saved.catch(() => {});
     const save = (part: EncodeInput) => saver.postMessage(part, part?.map((p) => p.buffer) ?? []);
-    await separate(data.left, data.right, checked, (part, done) => {
+    const finish = (part: Int16Array<ArrayBuffer>[], done: number) => {
       if (saveError) throw saveError;
       save(part);
       send({ stage: 'separate', done });
-    });
+    };
+    if (data.part) await separatePart(data.left, data.right, data.part, data.before ?? null, checked, finish);
+    else await separate(data.left, data.right, checked, finish);
     computing = false;
     send({ stage: 'save', done: 0 });
     save(null);

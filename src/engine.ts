@@ -27,6 +27,7 @@ export class Engine {
   #pending: Pending | null = null;
   /** Still being heard just after a change of speed or loop. */
   #outgoing: Segment | null = null;
+  #semitones = 0;
   #beats: number[] = [];
   #accents = new Set<number>();
   #scheduledTo = 0;
@@ -113,11 +114,13 @@ export class Engine {
     this.#pending = this.#outgoing = null;
     this.playing = false;
     this.#cancelClicks(0);
-    void this.#node?.schedule({ active: false, output: this.ctx.currentTime, input: position, rate: 1, loopStart: 0, loopEnd: 0 });
+    void this.#node?.schedule({ active: false, output: this.ctx.currentTime, input: position, rate: 1, loopStart: 0, loopEnd: 0, semitones: this.#semitones });
   }
 
   seek(position: number) { this.#change({ position: Math.min(this.duration, Math.max(0, position)) }); }
   setRate(rate: number) { this.#change({ rate }); }
+  /** Raises the pitch of the music, but not of the click. */
+  setSemitones(semitones: number) { this.#semitones = semitones; this.#change({}); }
   setLoop(loop: Loop | null) { this.#change({ loop }); }
 
   setMusicVolume(v: number) { this.#music.gain.setTargetAtTime(v * v, this.ctx.currentTime, 0.01); }
@@ -159,7 +162,7 @@ export class Engine {
     this.#scheduledTo = Math.min(this.#scheduledTo, time);
     void this.#node!.schedule({
       active: true, output: time, input: position, rate: segment.rate,
-      loopStart: loop?.start ?? 0, loopEnd: loop?.end ?? 0,
+      loopStart: loop?.start ?? 0, loopEnd: loop?.end ?? 0, semitones: this.#semitones,
     });
     this.#pump();
   }

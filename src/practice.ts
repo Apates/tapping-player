@@ -1,8 +1,9 @@
 /** Practice files carry a track with its stems and settings to another device. They are plain, uncompressed ZIP archives. */
 import type { Track } from './store.ts';
 import type { LyricLine, Word } from './lyrics.ts';
-import { clean, LEVELS, ROW, type Chord, type Fixed, type Heard, type Key } from './chords.ts';
+import { clean, LEVELS, MAX_TRANSPOSE, ROW, type Chord, type Fixed, type Heard, type Key } from './chords.ts';
 import { MAX_STEMS, type Stem } from './stems.ts';
+import type { Loop } from './transport.ts';
 
 const crcTable = Uint32Array.from({ length: 256 }, (_, i) => {
   for (let k = 0; k < 8; k++) i = i & 1 ? (i >>> 1) ^ 0xedb88320 : i >>> 1;
@@ -106,6 +107,7 @@ export function unpack(buffer: ArrayBuffer): { settings: Omit<Track, 'id' | 'add
     && new Float32Array(sums).every(Number.isFinite);
   const goodKey = record(key) && Number.isInteger(key.root) && (key.root as number) >= 0 && (key.root as number) < 12;
   const sounds = stems.map((_, i) => files.get(`stem-${i + 1}`));
+  const separated = list<Loop>(raw.separated, (r) => number(r.start) && number(r.end) && r.end > r.start)?.map(({ start, end }) => ({ start, end }));
   const complete = stems.length > 0 && stems.length <= MAX_STEMS && sounds.every((s) => !!s);
   return {
     settings: {
@@ -115,12 +117,14 @@ export function unpack(buffer: ArrayBuffer): { settings: Omit<Track, 'id' | 'add
       loop: goodLoop ? loop as unknown as Track['loop'] : null,
       loopFrom: goodLoop ? loopFrom as string : null,
       rate: number(raw.rate) && raw.rate >= 0.3 && raw.rate <= 1.5 ? raw.rate : 1,
+      ...(Number.isInteger(raw.transpose) && raw.transpose !== 0 && Math.abs(raw.transpose as number) <= MAX_TRANSPOSE && { transpose: raw.transpose as number }),
       ...(lyrics?.length && { lyrics: lyrics.sort((a, b) => a.start - b.start) }),
       ...(chords?.length && { chords: chords.sort((a, b) => a.start - b.start) }),
       ...(goodKey && { key: { root: key.root as number, minor: !!key.minor } satisfies Key }),
       ...(fixed?.length && { fixed: fixed.sort((a, b) => a.start - b.start) }),
       ...(number(chordLevel) && LEVELS[chordLevel] && { chordLevel }),
       ...(complete && { stems: stems.map(({ name, volume, muted, solo }) => ({ name, volume, muted: !!muted, solo: !!solo })) }),
+      ...(complete && separated?.length && { separated }),
     },
     audio,
     stems: complete ? sounds as ArrayBuffer[] : [],

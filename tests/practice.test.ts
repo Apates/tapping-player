@@ -6,10 +6,10 @@ import type { Track } from '../src/store.ts';
 
 const bytes = (...v: number[]) => new Uint8Array(v).buffer;
 const track: Track = {
-  id: 'x', added: 1, name: 'Süßer Song', rate: 0.7, checkpoints: [{ id: 'a', name: 'Intro', time: 2 }], loop: { start: 2, end: 4 }, loopFrom: 'a',
+  id: 'x', added: 1, name: 'Süßer Song', rate: 0.7, transpose: -3, checkpoints: [{ id: 'a', name: 'Intro', time: 2 }], loop: { start: 2, end: 4 }, loopFrom: 'a',
   tempo: { sections: [{ start: 0, bpm: 100, beatsPerBar: 4, unit: 4, tracked: false }], tracked: [], edited: true },
   lyrics: [{ start: 1, end: 2, text: 'Grüße' }, { start: 3, end: 5, text: 'an alle', words: [{ text: 'an', start: 3, end: 4 }, { text: ' alle', start: 4, end: 5 }] }],
-  stems: [{ ...newStem('Vocals'), muted: true }, newStem('Rest')],
+  stems: [{ ...newStem('Vocals'), muted: true }, newStem('Rest')], separated: [{ start: 2, end: 4 }],
 };
 
 test('a practice file brings everything back', async () => {
@@ -22,7 +22,7 @@ test('a practice file brings everything back', async () => {
 });
 
 test('senseless settings are left out', async () => {
-  const bad = { ...track, lyrics: [{ text: 5 }], rate: 90, loop: { start: 5, end: 1 }, checkpoints: [{ time: 'x' }], tempo: { sections: [], tracked: [] } } as unknown as Track;
+  const bad = { ...track, lyrics: [{ text: 5 }], rate: 90, transpose: 40, loop: { start: 5, end: 1 }, checkpoints: [{ time: 'x' }], tempo: { sections: [], tracked: [] } } as unknown as Track;
   const { settings, stems } = unpack(await pack(bad, bytes(1), [bytes(4)]).arrayBuffer());
   assert.deepEqual(settings, { name: 'Süßer Song', rate: 1, loop: null, loopFrom: null, checkpoints: [], tempo: null });
   assert.equal(stems.length, 0);

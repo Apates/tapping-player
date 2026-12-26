@@ -62,3 +62,27 @@ test('stretched audio and clicks stay together through a slowed loop', async () 
   console.log('offset in ms:', errors.map((e) => e.toFixed(1)).join(' '));
   assert.ok(errors.every((e) => Math.abs(e) < 15));
 });
+
+test('transposing changes the pitch, but neither tempo nor position', async () => {
+  const p = await makeProcessor();
+  const call = (method: string, ...args: any[]) => p.port.onmessage({ data: [0, method, ...args] });
+  // A tone that starts after two seconds.
+  call('addBuffers', [Float32Array.from({ length: RATE * 6 }, (_, i) => (i < 2 * RATE ? 0 : Math.sin(2 * Math.PI * 440 * i / RATE)))]);
+  for (const semitones of [0, 3, -5, 12]) {
+    const start = g.currentTime + 0.2;
+    call('schedule', { active: true, output: start, input: 1, rate: 1, loopStart: 0, loopEnd: 0, semitones });
+    const out = new Float32Array(RATE * 4), from = g.currentTime;
+    for (let n = 0; n + 128 <= out.length; n += 128) {
+      g.currentTime = from + n / RATE;
+      p.process([], [[out.subarray(n, n + 128)]], {});
+    }
+    const at = (time: number) => Math.round((time - from) * RATE);
+    // The tone before may take a moment to end.
+    const begins = out.findIndex((v, i) => i > at(start + 0.5) && Math.abs(v) > 0.3);
+    assert.ok(Math.abs(begins - at(start + 1)) < 0.06 * RATE, `begins ${(begins - at(start + 1)) / RATE} s off`);
+    let crossings = 0;
+    for (let i = at(start + 1.5); i < at(start + 2.5); i++) if (out[i]! < 0 && out[i + 1]! >= 0) crossings++;
+    const want = 440 * 2 ** (semitones / 12);
+    assert.ok(Math.abs(crossings / want - 1) < 0.01, `${crossings} Hz instead of ${want}`);
+  }
+});

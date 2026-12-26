@@ -1,6 +1,7 @@
 import type { SeparationInput, SeparationMessage } from './separate.worker.ts';
 import { MODEL_RATE } from './demucs.ts';
 import { canEncode } from './ogg.ts';
+import type { Loop } from './transport.ts';
 
 export interface Stem { name: string; volume: number; muted: boolean; solo: boolean }
 export interface StemFile { name: string; data: ArrayBuffer }
@@ -74,8 +75,8 @@ export type Progress = (stage: 'download' | 'separate' | 'save', done: number) =
 /** Tells which graphics card is used, or, with a problem, that the processor has to do without. */
 export type Device = (name: string, problem: string) => void;
 
-/** `problem` is what `gpuProblem` found. */
-export async function separateStems(audio: AudioBuffer, problem: string, progress: Progress, device: Device, signal: AbortSignal): Promise<StemFile[]> {
+/** `problem` is what `gpuProblem` found. With `part`, only this loop is separated and added to the stems there are, if any. */
+export async function separateStems(audio: AudioBuffer, part: { loop: Loop; stems: ArrayBuffer[] | null } | null, problem: string, progress: Progress, device: Device, signal: AbortSignal): Promise<StemFile[]> {
   if (!await canEncode()) throw new Error('This browser cannot save stems. Please update it or use another one.');
   const offline = new OfflineAudioContext(2, Math.ceil(audio.duration * MODEL_RATE), MODEL_RATE);
   const source = offline.createBufferSource();
@@ -83,6 +84,8 @@ export async function separateStems(audio: AudioBuffer, problem: string, progres
   source.connect(offline.destination);
   source.start();
   const mix = await offline.startRendering();
+  const before = part?.stems ? await decodeStems(new OfflineAudioContext(2, 1, MODEL_RATE), part.stems, mix.length) : null;
+  const at = (time: number) => Math.max(0, Math.min(mix.length, Math.round(time * MODEL_RATE)));
   const attempt = async (gpu: boolean) => {
     signal.throwIfAborted();
     const worker = new Worker(new URL('./separate.worker.ts', import.meta.url), { type: 'module' });
@@ -96,7 +99,7 @@ export async function separateStems(audio: AudioBuffer, problem: string, progres
           else if (data.stage === 'device') device(data.name, '');
           else progress(data.stage, data.done);
         };
-        const input: SeparationInput = { left: mix.getChannelData(0).slice(), right: mix.getChannelData(1).slice(), model: MODEL, gpu };
+        const input: SeparationInput = { left: mix.getChannelData(0).slice(), right: mix.getChannelData(1).slice(), model: MODEL, gpu, ...(part && { part: [at(part.loop.start), at(part.loop.end)], before }) };
         worker.postMessage(input, [input.left.buffer, input.right.buffer]);
       });
     } finally {

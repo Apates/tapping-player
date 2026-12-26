@@ -17,11 +17,15 @@ The volume window splits a track into drums, bass, vocals and the rest, or takes
 
 Phones may lack the memory to separate. "Export current track" in the track list writes one file with recording, stems, checkpoints and tempo; add that file on the phone.
 
+While a loop is on, separation and the detection of lyrics and chords can also be done for that loop only. The results join what is already there, so a track can be worked through loop by loop. Outside the separated loops, the stem "Other" holds the whole recording.
+
 ## Lyrics
 The lyrics tab writes down what is sung and follows along word by word; tapping a line jumps to it. Lines are divided at pauses, long notes, punctuation and near the start of bars, so correct the tempo first if it is wrong. Detection uses Whisper (about 250 MB, downloaded from Hugging Face on first use and kept) and works best on a separated track. Expect mistakes: on a minute each of two songs, 16% and 32% of the words were wrong, and singing that is hard to understand comes out far worse. The pen corrects a line, and emptying it removes it.
 
 ## Chords
 The chords tab writes down the chords and the key, and shows them below the waveform. The network (about 10 MB) is downloaded from Hugging Face on first use and kept. Chords only change on beats, so correct the tempo first if it is wrong. The pen corrects a chord, emptying it removes it, and choosing another key renames the notes. The slider chooses between fewer and more chords without listening again, and leaves corrected chords alone; after the tempo is changed, detect again to use it.
+
+The buttons above the chords transpose the music by up to an octave, with or without detected chords. Chords and key are shown as they then sound; the number in the middle goes back to the original. The recording itself is not changed.
 
 Measured on 24 solo guitar recordings of [GuitarSet](https://zenodo.org/records/3371780), compared with their chord sheets: 86% of the time the root was right, 82% also major or minor, and the key was right for all of them. Sevenths are far less reliable. Whole bands have not been measured, and are probably harder.
 

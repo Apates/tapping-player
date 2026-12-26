@@ -2,6 +2,18 @@
 
 export interface Loop { start: number; end: number }
 
+/** Adds a stretch to others, joining those that touch. */
+export function addRange(ranges: readonly Loop[], added: Loop): Loop[] {
+  const out: Loop[] = [];
+  for (const r of [...ranges, added].sort((a, b) => a.start - b.start)) {
+    const last = out.at(-1);
+    if (last && r.start <= last.end + 0.05) last.end = Math.max(last.end, r.end); else out.push({ ...r });
+  }
+  return out;
+}
+/** Whether a stretch lies within one of `ranges`. */
+export const covers = (ranges: readonly Loop[], { start, end }: Loop) => ranges.some((r) => r.start <= start + 0.05 && r.end >= end - 0.05);
+
 /** From `time` on, playback runs at `rate` starting from `position`. */
 export interface Segment {
   time: number;

@@ -104,13 +104,15 @@ canvas { display: block; width: 100%; touch-action: none; cursor: pointer; }
 :is(#listening, .offer) progress { width: 100%; margin-top: 8px; accent-color: var(--accent); }
 /* The chord being played is read from a distance. */
 #harmony { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; padding: 0 0 8px 12px; }
-.now { display: flex; align-items: baseline; gap: 10px; min-height: 46px; }
-#chord-now { min-width: 2.2em; font-size: 2rem; font-weight: 700; color: var(--accent); }
-#chord-next { font-size: 1.3rem; font-weight: 600; }
+#chord-now { flex: 1; min-width: 2.2em; font-size: 2rem; font-weight: 700; color: var(--accent); }
+#transpose { display: flex; align-items: center; }
+#transpose button { width: 44px; color: var(--text); }
+#transpose #untransposed { flex-direction: column; width: 68px; }
+#semitones { font-size: 1.15rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+#transpose .changed, #transpose .changed small { color: var(--accent); }
 .key { display: flex; align-items: center; gap: 12px; }
 #amount { flex: 1 1 260px; display: flex; align-items: center; gap: 12px; }
 #amount input { flex: 1; min-width: 0; }
-#scale { word-spacing: .3em; }
 .key .icon { width: 44px; margin-left: -6px; padding: 0; }
 .key .icon svg { width: 21px; height: 21px; }
 /* Leaves room for some rows below. */
@@ -220,6 +222,13 @@ body:has(.pop.above:not([hidden])) #toast { top: calc(8px + env(safe-area-inset-
 #stem-list .solo[aria-pressed=true] { color: var(--accent); font-weight: 600; }
 #stem-list input { flex: 1; min-width: 0; }
 #stem-list .silent input { opacity: .4; }
+
+#partly p { margin-top: 8px; font-size: .9rem; color: var(--muted); }
+
+dialog { width: min(400px, calc(100vw - 32px)); padding: 18px; border: 0; border-radius: 14px; background: #29323a; color: inherit; box-shadow: 0 8px 32px rgb(0 0 0 / .55); }
+dialog::backdrop { background: rgb(0 0 0 / .5); }
+dialog p { margin-bottom: 12px; }
+dialog button { width: 100%; margin-top: 4px; }
 
 #speed { width: 308px; }
 .stepper { display: flex; align-items: center; justify-content: space-between; gap: 10px; }

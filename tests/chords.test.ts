@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BINS, chordAt, clean, CHORD_RATE, correct, decode, findKey, fits, fix, HEADS, HOP, keyName, LEVELS, listen, parse, pretty, respell, scale, summarise, toChords, type Scores } from '../src/chords.ts';
+import { BINS, chordAt, clean, CHORD_RATE, combine, correct, decode, findKey, fits, fix, HEADS, HOP, keyName, known, LEVELS, listen, only, parse, pretty, replaceChords, respell, scale, summarise, toChords, transpose, transposeKey, unfix, type Scores } from '../src/chords.ts';
 
 const frame = (time: number) => Math.round(time * CHORD_RATE / HOP);
 /** Log probabilities that favour the given classes (triad, bass, seventh) from the given times on. */
@@ -110,4 +110,36 @@ test('corrections stay when chords are chosen again', () => {
   assert.equal(names(correct(chords, [{ start: 2, end: 4, name: 'C' }], 8)), '0C 4F 6G');
   const all = fix(fix([], { start: 0, end: 4, name: 'C' }), { start: 1, end: 2, name: 'D' });
   assert.deepEqual(all.map((f) => [f.start, f.end, f.name]), [[0, 1, 'C'], [1, 2, 'D'], [2, 4, 'C']]);
+});
+
+test('transposed chords are named in the key they end up in', () => {
+  const g = { root: 7, minor: false }, up = transposeKey(g, 1), down = transposeKey(g, -2);
+  assert.deepEqual([keyName(up), keyName(down), keyName(transposeKey(g, -12))], ['Ab major', 'F major', 'G major']);
+  assert.deepEqual(['G', 'D/F#', 'Em7', ''].map((c) => transpose(c, 1, up)), ['Ab', 'Eb/G', 'Fm7', '']);
+  assert.equal(transpose('Cadd9', -1, null), 'Badd9');
+  assert.equal(transpose('A#', 0, up), 'A#');
+  // What is typed while transposed is kept as in the recording.
+  for (let n = -12; n <= 12; n++) assert.equal(transpose(transpose('F#m7/C#', n, transposeKey(g, n)), -n, g), 'F#m7/C#');
+});
+
+test('chords of a loop are found on their own and join the others', () => {
+  const heard = summarise(scores(8, [0, 1, 1], [2, 22, 10], [4, 8, 8], [6, 1, 1]), times);
+  const choose = (h: typeof heard) => toChords(decode(h, times, bars), 8).chords;
+  const all = choose(heard), loop = { start: 2.1, end: 5.9 }, part = only(heard, loop, 8);
+  assert.deepEqual(known(heard, 8), [{ start: 0, end: 8 }]);
+  // To the nearest beat.
+  const [range] = known(part, 8);
+  assert.deepEqual(known(part, 8), [{ start: 2, end: 6 }]);
+  assert.deepEqual(choose(part).map((c) => [c.start, c.name]), [[0, ''], [2, 'Am'], [4, 'G'], [6, '']]);
+  assert.deepEqual(replaceChords([], choose(part), range!, 8), [{ start: 2, name: 'Am' }, { start: 4, name: 'G' }, { start: 6, name: '' }]);
+  assert.deepEqual(replaceChords([{ start: 0, name: 'F' }, { start: 5, name: 'D' }, { start: 7, name: 'E' }], choose(part), range!, 8).map((c) => [c.start, c.name]),
+    [[0, 'F'], [2, 'Am'], [4, 'G'], [6, 'D'], [7, 'E']]);
+  assert.deepEqual(replaceChords([{ start: 0, name: 'F' }], all, { start: 0, end: 8 }, 8), all);
+  // Listening to the rest later gives the same as listening to everything at once.
+  const both = combine(part, only(heard, { start: 0, end: 2 }, 8));
+  assert.deepEqual(known(both, 8), [{ start: 0, end: 6 }]);
+  assert.deepEqual(combine(both, only(heard, { start: 6, end: 8 }, 8)).sums, heard.sums);
+  assert.equal(combine({ times: [0, 1], sums: heard.sums }, part), part);
+  assert.deepEqual(known(only(heard, { start: 3.05, end: 3.15 }, 8), 8), [{ start: 3, end: 3.5 }]);
+  assert.deepEqual(unfix([{ start: 0, end: 3, name: 'C' }, { start: 5, end: 7, name: 'D' }], range!), [{ start: 0, end: 2, name: 'C' }, { start: 6, end: 7, name: 'D' }]);
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { clicksBetween, positionAt, type Segment } from '../src/transport.ts';
+import { addRange, clicksBetween, covers, positionAt, type Segment } from '../src/transport.ts';
 import { addChange, gridFor, layOut, moveStart, nudge, removeChange, scaleTempo, sectionAt, setBpm, setMetre, shiftBeats, withTempo, type TempoMap } from '../src/beats.ts';
 
 const beats = Array.from({ length: 100 }, (_, i) => i * 0.5);
@@ -151,4 +151,11 @@ test('the tempo given by the listener always wins', () => {
   assert.equal(withTempo(single(1, 90), 131).sections[0]!.bpm, 131);
   assert.equal(withTempo(swaying, 60).sections[0]!.tracked, true);
   assert.equal(withTempo(map, 200), map);
+});
+
+test('stretches are joined where they touch', () => {
+  const ranges = addRange(addRange([{ start: 0, end: 5 }], { start: 10, end: 15 }), { start: 20, end: 25 });
+  assert.equal(ranges.length, 3);
+  assert.deepEqual(addRange(ranges, { start: 5, end: 12 }), [{ start: 0, end: 15 }, { start: 20, end: 25 }]);
+  assert.ok(covers(ranges, { start: 11, end: 15 }) && !covers(ranges, { start: 4, end: 11 }) && !covers([], { start: 0, end: 1 }));
 });
