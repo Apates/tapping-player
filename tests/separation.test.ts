@@ -103,3 +103,19 @@ test('only a loop is separated, and further loops are added to it', async () => 
   for (let i = 5; i < 98000; i += 997) near(second[drums]![i]!, left[i]!);
   assert.deepEqual(second[drums]!.subarray(101000), first[drums]!.subarray(101000));
 });
+
+test('the network runs no more often than needed, and nothing is lost at the end', async () => {
+  const segment = 343980, stride = segment * 0.75;
+  for (const [length, want] of [[1000, 1], [stride + 1, 1], [segment, 1], [segment + 1, 2], [segment + stride, 2], [segment + stride + 1, 3]] as const) {
+    let runs = 0;
+    const left = Float32Array.from({ length }, (_, i) => 0.4 * Math.sin(i / 20));
+    const [drums] = await whole(left, left, async (spec, wave) => {
+      runs++;
+      const s = new Float32Array(spec.length * 4);
+      s.set(spec);
+      return { spec: s, wave: new Float32Array(wave.length * 4) };
+    });
+    assert.deepEqual([runs, drums!.length], [want, length]);
+    for (let i = 0; i < length - 1536; i += 101) if (i >= 1536) assert.ok(Math.abs(drums![i]! / 32768 - left[i]!) < 0.003, `sample ${i} of ${length}`);
+  }
+});

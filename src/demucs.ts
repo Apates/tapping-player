@@ -137,7 +137,8 @@ export async function separate(left: Float32Array, right: Float32Array, run: Net
   // Overlapping segments are faded into each other. Only the unfinished part is kept as floats.
   const mixed = Array.from({ length: channels }, () => new Float32Array(SEGMENT));
   const weights = new Float32Array(SEGMENT);
-  const count = Math.ceil(length / STRIDE);
+  // The last segment is the first one that reaches the end.
+  const count = Math.max(1, Math.ceil((length - SEGMENT) / STRIDE) + 1);
   for (let n = 0; n < count; n++) {
     const start = n * STRIDE, used = Math.min(SEGMENT, length - start);
     // A short last segment is centred, with the music before it instead of silence.
@@ -204,7 +205,7 @@ export async function separatePart(
     }
   };
   // Even the shortest loop fills one segment, so it may as well be music.
-  const around = Math.max(AROUND, Math.floor((STRIDE - (to - from)) / 2));
+  const around = Math.max(AROUND, Math.floor((SEGMENT - (to - from)) / 2));
   const start = Math.max(0, from - around), end = Math.min(length, to + around);
   copy(0, start, 0);
   let at = start;
